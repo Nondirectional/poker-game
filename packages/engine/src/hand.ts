@@ -127,6 +127,14 @@ export class Hand {
     return this.players.filter((p) => p.inHand && !p.folded && !p.allIn);
   }
 
+  get smallBlindSeat(): number | null {
+    return this.sbSeat;
+  }
+
+  get bigBlindSeat(): number | null {
+    return this.bbSeat;
+  }
+
   get isComplete(): boolean {
     return this.complete;
   }

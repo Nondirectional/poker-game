@@ -13,6 +13,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     room_code TEXT NOT NULL,
     hand_number INTEGER NOT NULL,
+    seed INTEGER NOT NULL DEFAULT 0,
     played_at TEXT NOT NULL DEFAULT (datetime('now')),
     board TEXT NOT NULL,
     blinds_sb INTEGER NOT NULL,
@@ -37,10 +38,18 @@ db.exec(`
     PRIMARY KEY (player_id, room_code)
   );
 `);
+// 兼容旧库：补充 seed 列
+try {
+  db.exec("ALTER TABLE hands ADD COLUMN seed INTEGER NOT NULL DEFAULT 0");
+} catch {
+  /* 列已存在 */
+}
 
 export interface HandRecord {
   roomCode: string;
   handNumber: number;
+  /** 洗牌随机种子（可复现） */
+  seed: number;
   board: string[];
   blinds: { sb: number; bb: number };
   seats: unknown;
@@ -49,13 +58,14 @@ export interface HandRecord {
 }
 
 const insertHand = db.prepare(
-  'INSERT INTO hands (room_code, hand_number, board, blinds_sb, blinds_bb, seats_json, actions_json, showdown_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  'INSERT INTO hands (room_code, hand_number, seed, board, blinds_sb, blinds_bb, seats_json, actions_json, showdown_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
 );
 
 export function saveHand(r: HandRecord): void {
   insertHand.run(
     r.roomCode,
     r.handNumber,
+    r.seed,
     JSON.stringify(r.board),
     r.blinds.sb,
     r.blinds.bb,

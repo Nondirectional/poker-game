@@ -1,0 +1,661 @@
+import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownInfo, BotStyle, BotDifficulty, Seat } from '@poker/protocol';
+import { Hand, createRng, describeHand, type HandPlayer } from '@poker/engine';
+import { config } from './config';
+import { saveHand, upsertPlayer } from './db';
+import { decide, randomTableTalk, type DecisionContext, type BotPersona } from './bot';
+
+type Send = (msg: ServerMsg) => void;
+
+interface Occupant {
+  player: RoomPlayer;
+  /** null = 机器人或已断线 */
+  send: Send | null;
+}
+
+type Legal = ReturnType<Hand['legalMoves']>;
+
+const BOT_NAMES: Record<BotStyle, string[]> = {
+  tag: ['稳健老王', '冷静的Anna', 'Lions'],
+  lag: ['小钢炮', '风一样的Tom', '逆风飞扬'],
+  'calling-station': ['老好人', '跟注侠', '佛系大叔'],
+  maniac: ['疯子阿豪', '梭哈狂魔', '烈焰Jimmy'],
+};
+const BOT_AVATARS = ['🤖', '🦈', '🦁', '🦊', '🐯', '🐼', '🦉', '🐢', '🎩', '🃏', '😈', '👾'];
+const STYLE_CN: Record<BotStyle, string> = { tag: '紧凶', lag: '松凶', 'calling-station': '跟注站', maniac: '疯子' };
+const DIFF_CN: Record<BotDifficulty, string> = { easy: '易', normal: '中', hard: '难' };
+
+export function randomCode(len = 6): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const buf = crypto.getRandomValues(new Uint32Array(len));
+  let s = '';
+  for (let i = 0; i < len; i++) s += alphabet[buf[i]! % alphabet.length];
+  return s;
+}
+
+function rotate<T>(arr: T[], k: number): T[] {
+  if (arr.length === 0) return arr;
+  const i = ((k % arr.length) + arr.length) % arr.length;
+  return [...arr.slice(i), ...arr.slice(0, i)];
+}
+
+export function isLegal(move: PlayerMove, legal: Legal): boolean {
+  switch (move.type) {
+    case 'fold':
+      return !legal.canCheck;
+    case 'check':
+      return legal.canCheck;
+    case 'call':
+      return legal.canCall;
+    case 'bet':
+      return legal.canBet && move.amount >= legal.minRaiseTo && move.amount <= legal.maxRaiseTo;
+    case 'raise':
+      return legal.canRaise && move.amount >= legal.minRaiseTo && move.amount <= legal.maxRaiseTo;
+    case 'allin':
+      return legal.allInAmount > 0;
+  }
+}
+
+export function fallbackMove(legal: Legal): PlayerMove {
+  if (legal.canCheck) return { type: 'check' };
+  if (legal.canCall) return { type: 'call' };
+  return { type: 'fold' };
+}
+
+export function describeAction(type: PlayerMove['type'], amount: number): string {
+  switch (type) {
+    case 'fold':
+      return '弃牌';
+    case 'check':
+      return '过牌';
+    case 'call':
+      return amount > 0 ? `跟注 ${amount}` : '跟注';
+    case 'bet':
+      return `下注 ${amount}`;
+    case 'raise':
+      return `加注到 ${amount}`;
+    case 'allin':
+      return `全下 ${amount}`;
+  }
+}
+
+export class Room {
+  readonly id: string;
+  readonly code: string;
+  private occupants: (Occupant | null)[] = Array.from({ length: config.maxSeats }, () => null);
+  private standing: Occupant[] = [];
+  private hostId: string | null = null;
+  private hand: Hand | null = null;
+  private handNumber = 0;
+  private sb = 10;
+  private bb = 20;
+  private actionTimer: NodeJS.Timeout | null = null;
+  private botTimer: NodeJS.Timeout | null = null;
+  private autoStartTimer: NodeJS.Timeout | null = null;
+  private turnDeadline = 0;
+  private gen = 0;
+  private lastResult: ShowdownInfo | null = null;
+  private actionLog: Array<{ handNumber: number; seat: number; name: string; action: PlayerMove['type']; amount: number }> = [];
+  private handHistory: string[] = [];
+
+  constructor(id: string, code: string, private readonly onRemove: (room: Room) => void) {
+    this.id = id;
+    this.code = code;
+  }
+
+  // ---------------------------------------------------------------------
+  // 查询
+  // ---------------------------------------------------------------------
+
+  get host(): string | null {
+    return this.hostId;
+  }
+
+  get blinds(): { sb: number; bb: number } {
+    return { sb: this.sb, bb: this.bb };
+  }
+
+  get inProgress(): boolean {
+    return this.hand !== null && !this.hand.isComplete;
+  }
+
+  players(): RoomPlayer[] {
+    return this.occupantList().map((o) => o.player);
+  }
+
+  /** 所有人类玩家（含站立者） */
+  humans(): Occupant[] {
+    return [...this.occupantList(), ...this.standing].filter((o) => !o.player.isBot);
+  }
+
+  private occupantList(): Occupant[] {
+    return this.occupants.filter((o): o is Occupant => o !== null);
+  }
+
+  private alive(): Occupant[] {
+    return this.occupantList().filter((o) => o.player.stack > 0);
+  }
+
+  seatOf(playerId: string): number {
+    return this.occupants.findIndex((o) => o?.player.id === playerId);
+  }
+
+  private findOccupant(playerId: string): Occupant | undefined {
+    return this.occupantList().find((o) => o.player.id === playerId) ?? this.standing.find((o) => o.player.id === playerId);
+  }
+
+  roomState(): RoomState {
+    return {
+      id: this.id,
+      code: this.code,
+      players: this.players(),
+      maxSeats: config.maxSeats,
+      blinds: { sb: this.sb, bb: this.bb },
+      startingStack: config.startingStack,
+      handInProgress: this.inProgress,
+      hostId: this.hostId,
+    };
+  }
+
+  /** 生成面向 viewerId 的个性化 GameState（其他人的手牌隐藏） */
+  gameState(viewerId: string | null): GameState | null {
+    const h = this.hand;
+    if (!h) return null;
+    const live = !h.isComplete;
+    const seats: Seat[] = [];
+    for (let i = 0; i < config.maxSeats; i++) {
+      const o = this.occupants[i];
+      const hp: HandPlayer | undefined = h.playerAt(i);
+      const isYou = o !== null && o !== undefined && o.player.id === viewerId;
+      let cards: [string, string] | null = null;
+      let revealed: [string, string] | null = null;
+      if (hp) {
+        if (isYou) cards = [hp.cards[0]!, hp.cards[1]!];
+        const showAll = !live && !hp.folded;
+        if (showAll) revealed = [hp.cards[0]!, hp.cards[1]!];
+      }
+      seats.push({
+        index: i,
+        playerId: o?.player.id ?? null,
+        name: o?.player.name ?? null,
+        isBot: o?.player.isBot ?? false,
+        isHuman: o ? !o.player.isBot : false,
+        isYou,
+        avatar: o?.player.avatar ?? null,
+        stack: hp ? hp.stack : (o?.player.stack ?? 0),
+        committed: hp?.committed ?? 0,
+        streetBet: hp?.streetBet ?? 0,
+        folded: hp ? hp.folded : false,
+        allIn: hp?.allIn ?? false,
+        inHand: hp !== undefined,
+        cards,
+        revealedCards: revealed,
+        lastAction: null,
+        isDealer: h.dealerSeat === i,
+        isSb: h.smallBlindSeat === i,
+        isBb: h.bigBlindSeat === i,
+        wonAmount: 0,
+        isTurn: false,
+        timeLeft: null,
+      });
+    }
+    for (const hp of h.players) {
+      if (hp.lastAction) seats[hp.seat]!.lastAction = describeAction(hp.lastAction.action, hp.lastAction.action === 'bet' || hp.lastAction.action === 'raise' ? hp.lastAction.streetTotal : hp.lastAction.amount);
+    }
+    if (this.lastResult) {
+      for (const r of this.lastResult.results) if (seats[r.seat]) seats[r.seat]!.wonAmount = r.won;
+    }
+    const cur = h.current;
+    let actionSeat: number | null = null;
+    if (cur && live) {
+      actionSeat = h.seatOf(cur.id);
+      const s = actionSeat !== null ? seats[actionSeat] : undefined;
+      if (s) {
+        s.isTurn = true;
+        s.timeLeft = this.turnDeadline > 0 ? Math.max(0, Math.ceil((this.turnDeadline - Date.now()) / 1000)) : null;
+      }
+    }
+    const last = h.actions.at(-1);
+    const lastSeat = last ? h.seatOf(last.playerId) : null;
+    return {
+      handNumber: this.handNumber,
+      street: h.street,
+      board: [...h.board],
+      dealerIndex: h.dealerSeat,
+      sbIndex: h.smallBlindSeat,
+      bbIndex: h.bigBlindSeat,
+      blinds: { sb: this.sb, bb: this.bb },
+      currentBet: h.currentBet,
+      minRaise: h.minRaise,
+      actionSeat,
+      pots: h.potView(),
+      seats,
+      lastAction: last && lastSeat !== null ? { ...last, seat: lastSeat } : null,
+      showdown: this.lastResult,
+    };
+  }
+
+  // ---------------------------------------------------------------------
+  // 加入 / 离开 / 座位
+  // ---------------------------------------------------------------------
+
+  join(playerId: string, name: string, avatar: string): RoomPlayer {
+    const existing = this.findOccupant(playerId);
+    if (existing) return existing.player;
+    if (this.occupantList().length + this.standing.length >= config.maxSeats) throw new Error('房间已满');
+    const p: RoomPlayer = { id: playerId, name, avatar, seat: -1, stack: 0, connected: true, isBot: false, style: null, difficulty: null, ready: false };
+    this.standing.push({ player: p, send: null });
+    if (!this.hostId) this.hostId = playerId;
+    return p;
+  }
+
+  attach(playerId: string, send: Send): void {
+    const o = this.findOccupant(playerId);
+    if (!o) throw new Error('不在房间中');
+    o.send = send;
+    o.player.connected = true;
+  }
+
+  detach(playerId: string): void {
+    const o = this.findOccupant(playerId);
+    if (o) {
+      o.send = null;
+      o.player.connected = false;
+    }
+    this.maybeCleanup();
+  }
+
+  sit(playerId: string, seat: number): number {
+    if (this.inProgress) throw new Error('手牌进行中，请稍后再入座');
+    const o = this.findOccupant(playerId);
+    if (!o) throw new Error('不在房间中');
+    if (this.seatOf(playerId) >= 0) throw new Error('已经入座');
+    if (seat < 0) {
+      for (let i = 0; i < config.maxSeats; i++) {
+        if (!this.occupants[i]) {
+          seat = i;
+          break;
+        }
+      }
+      if (seat < 0) throw new Error('没有空座位');
+    }
+    if (seat >= config.maxSeats) throw new Error('座位不存在');
+    if (this.occupants[seat]) throw new Error('座位已有人');
+    this.standing = this.standing.filter((x) => x !== o);
+    o.player.seat = seat;
+    o.player.stack = config.startingStack;
+    this.occupants[seat] = o;
+    upsertPlayer(o.player.id, o.player.name, o.player.avatar);
+    this.broadcastRoom();
+    this.maybeAutoStart();
+    return seat;
+  }
+
+  /** 站起（离开座位，筹码保留在 RoomPlayer 上但不再参与） */
+  standUp(playerId: string): void {
+    const seat = this.seatOf(playerId);
+    if (seat < 0) return;
+    const o = this.occupants[seat]!;
+    if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束');
+    this.occupants[seat] = null;
+    o.player.seat = -1;
+    o.player.stack = 0;
+    this.standing.push(o);
+    this.reassignHostIfNeeded();
+    this.broadcastRoom();
+  }
+
+  /** 离开房间 */
+  leave(playerId: string): void {
+    const seat = this.seatOf(playerId);
+    if (seat >= 0) {
+      if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束，暂不能离桌');
+      this.occupants[seat] = null;
+    }
+    this.standing = this.standing.filter((o) => o.player.id !== playerId);
+    if (this.hostId === playerId) this.hostId = this.occupantList()[0]?.player.id ?? this.standing[0]?.player.id ?? null;
+    this.broadcastRoom();
+    this.maybeCleanup();
+  }
+
+  rebuy(playerId: string): void {
+    const seat = this.seatOf(playerId);
+    if (seat < 0) throw new Error('请先入座');
+    if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束');
+    this.occupants[seat]!.player.stack = config.startingStack;
+    this.broadcastRoom();
+    this.maybeAutoStart();
+  }
+
+  addBot(seat: number, style: BotStyle, difficulty: BotDifficulty): RoomPlayer {
+    if (this.inProgress) throw new Error('手牌进行中');
+    if (seat < 0) {
+      for (let i = 0; i < config.maxSeats; i++) {
+        if (!this.occupants[i]) {
+          seat = i;
+          break;
+        }
+      }
+    }
+    if (seat < 0 || seat >= config.maxSeats) throw new Error('座位不存在');
+    if (this.occupants[seat]) throw new Error('座位已有人');
+    const id = 'bot_' + randomCode(8);
+    const names = BOT_NAMES[style];
+    const p: RoomPlayer = {
+      id,
+      name: names[Math.floor(Math.random() * names.length)]!,
+      avatar: BOT_AVATARS[Math.floor(Math.random() * BOT_AVATARS.length)]!,
+      seat,
+      stack: config.startingStack,
+      connected: true,
+      isBot: true,
+      style,
+      difficulty,
+      ready: true,
+    };
+    this.occupants[seat] = { player: p, send: null };
+    this.broadcastRoom();
+    this.maybeAutoStart();
+    return p;
+  }
+
+  removeBot(seat: number): void {
+    const o = this.occupants[seat];
+    if (!o || !o.player.isBot) return;
+    if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束');
+    this.occupants[seat] = null;
+    this.broadcastRoom();
+  }
+
+  setBlinds(playerId: string, sb: number, bb: number): void {
+    if (this.hostId !== playerId) throw new Error('只有房主可以设置盲注');
+    if (this.inProgress) throw new Error('手牌进行中');
+    if (!Number.isInteger(sb) || !Number.isInteger(bb) || sb <= 0 || bb <= 0 || sb > bb) throw new Error('盲注无效');
+    this.sb = sb;
+    this.bb = bb;
+    this.broadcastRoom();
+  }
+
+  /** 房主（或单人）开始一手 */
+  startHand(playerId: string): void {
+    if (this.inProgress) return;
+    if (this.hostId && this.hostId !== playerId) throw new Error('只有房主可以开始');
+    this.beginHand();
+  }
+
+  chat(playerId: string, text: string): void {
+    const o = this.findOccupant(playerId);
+    if (!o) return;
+    const t = text.trim().slice(0, 200);
+    if (!t) return;
+    this.broadcast({ type: 'chat', from: playerId, fromName: o.player.name, text: t });
+  }
+
+  private reassignHostIfNeeded(): void {
+    const cur = this.hostId ? this.findOccupant(this.hostId) : null;
+    if (cur && !cur.player.isBot) return;
+    this.hostId = this.humans()[0]?.player.id ?? null;
+  }
+
+  // ---------------------------------------------------------------------
+  // 手牌流程
+  // ---------------------------------------------------------------------
+
+  private maybeAutoStart(): void {
+    if (this.inProgress || this.autoStartTimer) return;
+    const alive = this.alive();
+    const hasHuman = alive.some((o) => !o.player.isBot && o.send !== null);
+    const hasBot = alive.some((o) => o.player.isBot);
+    if (alive.length >= 2 && hasHuman && hasBot) {
+      this.autoStartTimer = setTimeout(() => {
+        this.autoStartTimer = null;
+        if (!this.inProgress) this.beginHand();
+      }, 1500);
+    }
+  }
+
+  private beginHand(): void {
+    const alive = this.alive();
+    if (alive.length < 2) throw new Error('至少需要 2 名有筹码的玩家');
+    this.clearTimers();
+    this.gen++;
+    this.handNumber++;
+    this.lastResult = null;
+    this.handHistory = [];
+    const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
+    const inputs = alive.map((o) => ({ id: o.player.id, name: o.player.name, stack: o.player.stack, seat: this.seatOf(o.player.id), isBot: o.player.isBot }));
+    const dealerSeat = this.pickDealer(inputs.map((i) => i.seat));
+    this.hand = new Hand(inputs, dealerSeat, { sb: this.sb, bb: this.bb }, createRng(seed), this.handNumber);
+    this.hand.start();
+    this.seed = seed;
+    this.scheduleNext();
+  }
+
+  private seed = 0;
+
+  private pickDealer(seats: number[]): number {
+    if (this.handNumber === 1 || seats.length < 2) return seats[Math.floor(Math.random() * seats.length)]!;
+    const prev = this.hand ? this.hand.dealerSeat : -1;
+    const idx = seats.indexOf(prev);
+    return seats[(idx + 1) % seats.length]!;
+  }
+
+  private pushState(): void {
+    for (const o of this.occupantList()) if (o.send) o.send({ type: 'game_state', state: this.gameState(o.player.id)! });
+    for (const s of this.standing) if (s.send) s.send({ type: 'game_state', state: this.gameState(s.player.id)! });
+  }
+
+  private broadcast(msg: ServerMsg): void {
+    for (const o of this.occupantList()) if (o.send) o.send(msg);
+    for (const s of this.standing) if (s.send) s.send(msg);
+  }
+
+  private broadcastRoom(): void {
+    this.broadcast({ type: 'room_state', room: this.roomState() });
+  }
+
+  /** 当前该谁行动；若是机器人则调度其决策 */
+  private scheduleNext(): void {
+    this.clearTurnTimers();
+    const h = this.hand;
+    if (!h || h.isComplete) return;
+    const cur = h.current;
+    if (!cur) return;
+    const seat = h.seatOf(cur.id);
+    if (seat === null) return;
+    const o = this.occupants[seat];
+    if (!o) return;
+    this.turnDeadline = Date.now() + config.actionTimeoutSec * 1000;
+    if (o.player.isBot) {
+      const gen = this.gen;
+      const think = config.botThinkMinMs + Math.random() * (config.botThinkMaxMs - config.botThinkMinMs);
+      this.botTimer = setTimeout(() => void this.runBot(seat!, gen), think);
+    } else {
+      this.actionTimer = setTimeout(() => this.onTimeout(seat!), config.actionTimeoutSec * 1000);
+    }
+    this.pushState();
+  }
+
+  private clearTurnTimers(): void {
+    if (this.actionTimer) clearTimeout(this.actionTimer);
+    this.actionTimer = null;
+    if (this.botTimer) clearTimeout(this.botTimer);
+    this.botTimer = null;
+  }
+
+  private clearTimers(): void {
+    this.clearTurnTimers();
+    if (this.autoStartTimer) clearTimeout(this.autoStartTimer);
+    this.autoStartTimer = null;
+  }
+
+  private onTimeout(seat: number): void {
+    const h = this.hand;
+    if (!h || h.isComplete) return;
+    const cur = h.current;
+    if (!cur || h.seatOf(cur.id) !== seat) return;
+    this.applyMove(seat, fallbackMove(h.legalMoves(seat)), null, 'timeout');
+  }
+
+  private async runBot(seat: number, gen: number): Promise<void> {
+    const h = this.hand;
+    if (!h || h.isComplete || gen !== this.gen) return;
+    const cur = h.current;
+    if (!cur || h.seatOf(cur.id) !== seat) return;
+    const persona: BotPersona = { style: cur.isBot ? this.occupants[seat]?.player.style ?? 'tag' : 'tag', difficulty: this.occupants[seat]?.player.difficulty ?? 'normal' };
+    const { decision } = await decide(this.decisionContext(seat), persona);
+    if (gen !== this.gen || this.hand !== h || h.isComplete) return;
+    const cur2 = h.current;
+    if (!cur2 || h.seatOf(cur2.id) !== seat) return;
+    const legal = h.legalMoves(seat);
+    const move = isLegal(decision.move, legal) ? decision.move : fallbackMove(legal);
+    this.applyMove(seat, move, decision.say ?? randomTableTalk(persona.style, move), 'bot');
+  }
+
+  private decisionContext(seat: number): DecisionContext {
+    const h = this.hand!;
+    const p = h.playerAt(seat)!;
+    const legal = h.legalMoves(seat);
+    const inHand = h.players.filter((x) => x.inHand);
+    const unfolded = inHand.filter((x) => !x.folded);
+    return {
+      hole: [p.cards[0]!, p.cards[1]!],
+      board: [...h.board],
+      street: h.street === 'showdown' ? 'river' : h.street,
+      pot: h.potView().total,
+      toCall: legal.callAmount,
+      currentBet: h.currentBet,
+      minRaiseTo: legal.minRaiseTo,
+      maxRaiseTo: legal.maxRaiseTo,
+      canCheck: legal.canCheck,
+      stack: p.stack,
+      committed: p.committed,
+      opponents: inHand.length - 1,
+      opponentsInHand: unfolded.length - 1,
+      position: this.positionOf(seat),
+      isHeadsUp: inHand.length === 2,
+      history: this.handHistory.join('; '),
+      handLabel: '',
+      opponentStyles: this.opponentStyleText(seat),
+      bb: this.bb,
+    };
+  }
+
+  private positionOf(seat: number): string {
+    const h = this.hand!;
+    const seats = h.players.filter((x) => x.inHand).map((x) => x.seat).sort((a, b) => a - b);
+    if (seats.length === 2) return seat === h.dealerSeat ? 'btn' : 'bb';
+    if (seat === h.dealerSeat) return 'btn';
+    if (seat === h.smallBlindSeat) return 'sb';
+    if (seat === h.bigBlindSeat) return 'bb';
+    const order = rotate(seats, seats.indexOf(h.dealerSeat));
+    const idx = order.indexOf(seat);
+    const n = order.length;
+    if (idx <= Math.floor(n / 3)) return 'early';
+    if (idx <= Math.floor((2 * n) / 3)) return 'middle';
+    return 'late';
+  }
+
+  private opponentStyleText(seat: number): string {
+    return this.hand!.players
+      .filter((x) => x.seat !== seat && x.inHand)
+      .map((x) => {
+        const o = this.occupants[x.seat];
+        if (o?.player.isBot) return `${x.name}(${STYLE_CN[o.player.style ?? 'tag']},${DIFF_CN[o.player.difficulty ?? 'normal']})`;
+        return `${x.name}(人类)`;
+      })
+      .join(', ');
+  }
+
+  act(playerId: string, move: PlayerMove): void {
+    const h = this.hand;
+    if (!h || h.isComplete) throw new Error('当前没有进行中的手牌');
+    const seat = this.seatOf(playerId);
+    if (seat < 0) throw new Error('你尚未入座');
+    const cur = h.current;
+    if (!cur || h.seatOf(cur.id) !== seat) throw new Error('还没轮到你');
+    if (!isLegal(move, h.legalMoves(seat))) throw new Error('不合法的动作');
+    this.applyMove(seat, move, null, 'human');
+  }
+
+  private applyMove(seat: number, move: PlayerMove, say: string | null, who: 'human' | 'bot' | 'timeout'): void {
+    const h = this.hand!;
+    const p = h.playerAt(seat)!;
+    const stackBefore = p.stack;
+    const res = h.act(seat, move);
+    if (!res.ok) {
+      move = fallbackMove(h.legalMoves(seat));
+      h.act(seat, move);
+    }
+    const after = h.playerAt(seat)!;
+    const paid = stackBefore - after.stack;
+    const text = describeAction(move.type, move.type === 'bet' || move.type === 'raise' ? move.amount : move.type === 'allin' ? after.streetBet : paid);
+    this.handHistory.push(`${p.name}: ${text}`);
+    this.actionLog.push({ handNumber: this.handNumber, seat, name: p.name, action: move.type, amount: paid });
+    this.broadcast({ type: 'action_log', handNumber: this.handNumber, seat, name: p.name, action: move.type, amount: paid, text });
+    if (say) this.broadcast({ type: 'chat', from: p.id, fromName: p.name, text: say });
+    if (h.isComplete) this.finishHand();
+    else this.scheduleNext();
+  }
+
+  private finishHand(): void {
+    const h = this.hand!;
+    this.clearTimers();
+    this.turnDeadline = 0;
+    const results: ShowdownInfo['results'] = h.showdown
+      ? h.showdown.entries.map((e) => ({
+          seat: e.seat,
+          playerId: e.playerId,
+          name: e.name,
+          isBot: e.isBot,
+          cards: e.cards ? [e.cards[0]!, e.cards[1]!] : null,
+          handName: e.detail ? e.detail.name : '',
+          best5: e.detail ? e.detail.best5 : [],
+          won: e.won,
+        }))
+      : [];
+    const winnerSeat = h.showdown ? (h.showdown.uncontested ? h.showdown.entries.find((e) => e.won > 0)?.seat ?? null : null) : null;
+    this.lastResult = { results, uncontested: h.showdown?.uncontested ?? false, winnerSeat };
+    for (const hp of h.players) {
+      const o = this.occupants[hp.seat];
+      if (o) o.player.stack = hp.stack;
+    }
+    saveHand({
+      roomCode: this.code,
+      handNumber: this.handNumber,
+      seed: this.seed,
+      board: [...h.board],
+      blinds: { sb: this.sb, bb: this.bb },
+      seats: this.occupantList().map((o) => ({ seat: o.player.seat, playerId: o.player.id, name: o.player.name, stack: o.player.stack, isBot: o.player.isBot, style: o.player.style ?? null, difficulty: o.player.difficulty ?? null })),
+      actions: this.actionLog.filter((a) => a.handNumber === this.handNumber).map((a) => ({ seat: a.seat, playerId: this.occupants[a.seat]?.player.id ?? '', action: a.action, amount: a.amount })),
+      showdown: h.showdown
+        ? {
+            pots: h.showdown.pots.map((pt) => ({ amount: pt.amount, eligible: [...pt.eligible] })),
+            entries: h.showdown.entries.map((e) => ({ playerId: e.playerId, seat: e.seat, won: e.won, handName: e.detail?.name ?? null, cards: e.cards ? [e.cards[0]!, e.cards[1]!] : null })),
+          }
+        : null,
+    });
+    this.pushState();
+    this.broadcastRoom();
+    this.maybeAutoStart();
+  }
+
+  maybeCleanup(): void {
+    if (this.humans().every((o) => o.send === null) && this.humans().length >= 0) {
+      // 没有任何已连接的人类 → 延迟清理（给重连留 30 秒）
+      if (this.cleanupTimer) return;
+      this.cleanupTimer = setTimeout(() => {
+        this.cleanupTimer = null;
+        if (this.humans().every((o) => o.send === null)) this.onRemove(this);
+      }, 30_000);
+    }
+  }
+
+  private cleanupTimer: NodeJS.Timeout | null = null;
+
+  /** 立即清理（服务器关闭时） */
+  dispose(): void {
+    this.clearTimers();
+    if (this.cleanupTimer) clearTimeout(this.cleanupTimer);
+    this.cleanupTimer = null;
+  }
+}

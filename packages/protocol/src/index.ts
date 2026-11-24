@@ -50,11 +50,11 @@ export interface PlayerAction {
 export interface Seat {
   index: number;
   playerId: PlayerId | null;
-  name: string;
+  name: string | null;
   isBot: boolean;
   isHuman: boolean;
   isYou: boolean;
-  avatar: string;
+  avatar: string | null;
   stack: number;
   /** 本手已投入的筹码总量（含盲注） */
   committed: number;
@@ -67,7 +67,8 @@ export interface Seat {
   cards: [Card, Card] | null;
   /** 摊牌时公开 */
   revealedCards: [Card, Card] | null;
-  lastAction: PlayerAction | null;
+  /** 上一次动作的可读文本，例如 "加注到 60" */
+  lastAction: string | null;
   isDealer: boolean;
   isSb: boolean;
   isBb: boolean;
@@ -107,15 +108,15 @@ export interface GameState {
   street: Street;
   board: Card[];
   dealerIndex: number;
-  sbIndex: number;
-  bbIndex: number;
+  sbIndex: number | null;
+  bbIndex: number | null;
   blinds: { sb: number; bb: number };
   currentBet: number;
   minRaise: number;
   actionSeat: number | null;
   pots: Pots;
   seats: Seat[];
-  lastAction: PlayerAction | null;
+  lastAction: (PlayerAction & { seat: number }) | null;
   showdown: ShowdownInfo | null;
 }
 
@@ -178,6 +179,24 @@ export interface LeaveSeatMsg {
   type: 'leave_seat';
 }
 
+export interface ClientChatMsg {
+  type: 'chat';
+  text: string;
+}
+
+export interface ReconnectMsg {
+  type: 'reconnect';
+  code: string;
+  playerId: string;
+  name: string;
+  avatar: string;
+}
+
+export interface PingMsg {
+  type: 'ping';
+  t: number;
+}
+
 export type ClientMsg =
   | CreateRoomMsg
   | JoinRoomMsg
@@ -189,9 +208,17 @@ export type ClientMsg =
   | RemoveBotMsg
   | SetBlindsMsg
   | RebuyMsg
-  | LeaveSeatMsg;
+  | LeaveSeatMsg
+  | ClientChatMsg
+  | ReconnectMsg
+  | PingMsg;
 
 // ---- 服务端 → 客户端 ----
+
+export interface PongMsg {
+  type: 'pong';
+  t: number;
+}
 
 export interface RoomPlayer {
   id: PlayerId;
@@ -204,6 +231,10 @@ export interface RoomPlayer {
   style: BotStyle | null;
   difficulty: BotDifficulty | null;
   ready: boolean;
+}
+
+export interface LastActionWithSeat extends PlayerAction {
+  seat: number;
 }
 
 export interface RoomState {
@@ -268,4 +299,5 @@ export type ServerMsg =
   | GameStateMsg
   | ChatMsg
   | ActionLogMsg
-  | ErrorMsg;
+  | ErrorMsg
+  | PongMsg;
