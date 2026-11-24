@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { GameState, PlayerMove, Seat } from '@poker/protocol';
-import { BOT_STYLE_LABEL, type BotStyle, type BotDifficulty } from '@poker/protocol';
+import { BOT_STYLE_LABEL, SEAT_ANGLES, pickFreeSeat, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
 
 interface Props {
@@ -19,11 +19,13 @@ interface Props {
   canAddBot: boolean;
 }
 
-/** 9 个座位沿椭圆分布（角度从顶部顺时针） */
-const ANGLES = [-90, -50, -10, 30, 70, 110, 150, 190, 230];
+/** 9 个座位沿椭圆分布（角度从顶部顺时针），与服务端自动选座共用同一张表 */
+const ANGLES = SEAT_ANGLES;
 
 export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot }: Props) {
   const me = state.seats.find((s) => s.isYou);
+  // "+ 机器人"只显示在推荐的空位上（与已占座位角度差最大），避免相邻座位块互相遮挡
+  const botSeat = canAddBot && state.handNumber === 0 ? pickFreeSeat((i) => !!state.seats.find((s) => s.index === i)?.playerId, state.seats.length) : -1;
   const myTurn = !!me?.isTurn;
   const toCall = me ? Math.max(0, state.currentBet - me.streetBet) : 0;
   const maxTo = me ? me.streetBet + me.stack : 0;
@@ -99,13 +101,16 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
         {seats.map((s, i) => {
           const angle = (ANGLES[i] ?? 0) * (Math.PI / 180);
           // 椭圆参数：半径按百分比
-          const rx = 46;
-          const ry = 45;
+          const rx = 42;
+          const ry = 43;
           const x = 50 + rx * Math.cos(angle);
-          // 顶部座位向下收一点，避免被顶栏遮住；底部座位略向上收
           const sy = Math.sin(angle);
-          const y = 50 + ry * (sy < 0 ? sy * 0.9 : sy * 0.94) + 1.5;
-          return <SeatView key={i} seat={s} x={x} y={y} onSit={onSit} canSit={!me?.inHand} onAddBot={onAddBot} canAddBot={canAddBot && state.handNumber === 0} />;
+          // 下半圈（30°/70°/110°）：锚点在手牌下沿，整块向上生长，不侵入底部操作区；
+          // 上半圈与两侧（-10° 及以上）：锚点在头像上沿，向下生长
+          const bottom = sy >= 0.3;
+          // 上半圈略向上提（顶部座位块向下长约 160px，不能压到中央公共牌）
+          const y = bottom ? 50 + ry * sy * 0.92 : 50 + ry * sy * 0.99 + 1.5;
+          return <SeatView key={i} seat={s} x={x} y={y} bottom={bottom} onSit={onSit} canSit={!me?.inHand} onAddBot={onAddBot} canAddBot={i === botSeat} />;
         })}
       </div>
 
@@ -256,12 +261,15 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
   );
 }
 
-function SeatView({ seat, x, y, onSit, canSit, onAddBot, canAddBot }: { seat: Seat; x: number; y: number; onSit: (s: number) => void; canSit: boolean; onAddBot: (s: number) => void; canAddBot: boolean }) {
+function SeatView({ seat, x, y, bottom, onSit, canSit, onAddBot, canAddBot }: { seat: Seat; x: number; y: number; bottom: boolean; onSit: (s: number) => void; canSit: boolean; onAddBot: (s: number) => void; canAddBot: boolean }) {
   const cards = seat.cards ?? seat.revealedCards;
   const showHidden = seat.inHand && !seat.folded && !cards && !seat.isYou;
   const empty = !seat.playerId;
   return (
-    <div className={`seat ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''}`} style={{ left: `${x}%`, top: `${y}%` }}>
+    <div
+      className={`seat ${bottom ? 'lower' : 'upper'} ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''}`}
+      style={{ left: `${x}%`, top: `${y}%` }}
+    >
       {empty ? (
         <>
           {canSit && (

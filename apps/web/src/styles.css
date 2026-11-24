@@ -376,6 +376,8 @@ input.num {
   margin: 8px auto 0;
   width: 100%;
   max-width: 1100px;
+  /* 硬边界：座位、手牌、标签任何情况下都不得越过牌桌区域侵入底部操作区 */
+  overflow: hidden;
 }
 .table-felt {
   position: absolute;
@@ -400,7 +402,9 @@ input.num {
   display: flex;
   flex-direction: column;
   align-items: center;
+  /* 公共牌区整体略低于中心：顶部座位块向下生长，给操作区一侧留余量 */
   justify-content: center;
+  padding-top: 3%;
   gap: 14px;
 }
 .board {
@@ -442,14 +446,30 @@ input.num {
 .seat {
   position: absolute;
   width: 150px;
-  margin-left: -75px;
-  margin-top: -44px;
+  /* 锚点 (x,y)：x 为座位中心，y 为"靠桌心一侧的边" */
+  transform: translate(-50%, 0) scale(0.95);
+  transform-origin: top center;
   text-align: center;
-  transform: scale(0.95);
 }
-.seat.turn {
-  transform: scale(1);
+/* 上半圈与两侧：锚点在头像上沿，块向下生长（朝桌心） */
+.seat.upper {
+  top: 0;
+  margin-top: -8px;
 }
+/* 下半圈：锚点在手牌下沿，块向上生长（朝桌心） */
+.seat.lower {
+  margin-top: 8px;
+  transform: translate(-50%, -100%) scale(0.95);
+  transform-origin: bottom center;
+}
+/* 轮到行动时放大 5%，不改变锚点 */
+.seat.upper.turn {
+  transform: translate(-50%, 0) scale(1);
+}
+.seat.lower.turn {
+  transform: translate(-50%, -100%) scale(1);
+}
+
 .seat.turn .seat-avatar {
   box-shadow: 0 0 0 3px var(--gold), 0 0 18px rgba(245, 196, 81, 0.7);
 }
@@ -542,6 +562,7 @@ input.num {
   padding: 1px 8px;
   border-radius: 10px;
   margin-top: 2px;
+  white-space: nowrap;
 }
 .won {
   color: var(--gold);

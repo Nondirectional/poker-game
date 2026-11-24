@@ -1,3 +1,4 @@
+import { pickFreeSeat } from '@poker/protocol';
 import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownInfo, BotStyle, BotDifficulty, Seat } from '@poker/protocol';
 import { Hand, createRng, describeHand, type HandPlayer } from '@poker/engine';
 import { config } from './config';
@@ -350,18 +351,18 @@ export class Room {
     this.maybeCleanup();
   }
 
+  /** 自动选座（见 protocol.pickFreeSeat）：让玩家在椭圆上尽量分散 */
+  private pickFreeSeat(): number {
+    return pickFreeSeat((i) => !!this.occupants[i], config.maxSeats);
+  }
+
   sit(playerId: string, seat: number): number {
     if (this.inProgress) throw new Error('手牌进行中，请稍后再入座');
     const o = this.findOccupant(playerId);
     if (!o) throw new Error('不在房间中');
     if (this.seatOf(playerId) >= 0) throw new Error('已经入座');
     if (seat < 0) {
-      for (let i = 0; i < config.maxSeats; i++) {
-        if (!this.occupants[i]) {
-          seat = i;
-          break;
-        }
-      }
+      seat = this.pickFreeSeat();
       if (seat < 0) throw new Error('没有空座位');
     }
     if (seat >= config.maxSeats) throw new Error('座位不存在');
@@ -417,14 +418,10 @@ export class Room {
   addBot(seat: number, style: BotStyle, difficulty: BotDifficulty): RoomPlayer {
     if (this.inProgress) throw new Error('手牌进行中');
     if (seat < 0) {
-      for (let i = 0; i < config.maxSeats; i++) {
-        if (!this.occupants[i]) {
-          seat = i;
-          break;
-        }
-      }
+      seat = this.pickFreeSeat();
+      if (seat < 0) throw new Error('没有空座位');
     }
-    if (seat < 0 || seat >= config.maxSeats) throw new Error('座位不存在');
+    if (seat >= config.maxSeats) throw new Error('座位不存在');
     if (this.occupants[seat]) throw new Error('座位已有人');
     const id = 'bot_' + randomCode(8);
     const names = BOT_NAMES[style];

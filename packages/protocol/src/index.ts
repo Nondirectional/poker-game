@@ -135,6 +135,38 @@ export interface JoinRoomMsg {
   avatar: string;
 }
 
+/** 9 个座位沿椭圆分布的角度（从顶部顺时针，度），前端排版与自动选座共用 */
+export const SEAT_ANGLES = [-90, -50, -10, 30, 70, 110, 150, 190, 230] as const;
+
+/** 两个座位在椭圆上的角度间隔（度，0–180） */
+export function seatAngleGap(a: number, b: number): number {
+  const n = SEAT_ANGLES.length;
+  const ang = (i: number): number => SEAT_ANGLES[((i % n) + n) % n] ?? 0;
+  return Math.abs(((ang(a) - ang(b) + 540) % 360) - 180);
+}
+
+/**
+ * 自动选座：给定已占座位集合，返回推荐的空位——
+ * 无人时坐 0 号位（顶部）；否则选"与最近已占座位角度差最大"的空位，让玩家在椭圆上尽量分散，
+ * 避免相邻座位块互相遮挡。没有空位返回 -1。
+ */
+export function pickFreeSeat(isTaken: (seat: number) => boolean, seatCount: number = SEAT_ANGLES.length): number {
+  const taken: number[] = [];
+  for (let i = 0; i < seatCount; i++) if (isTaken(i)) taken.push(i);
+  if (taken.length === 0) return seatCount > 0 ? 0 : -1;
+  let best = -1;
+  let bestGap = -1;
+  for (let i = 0; i < seatCount; i++) {
+    if (isTaken(i)) continue;
+    const gap = Math.min(...taken.map((t) => seatAngleGap(i, t)));
+    if (gap > bestGap) {
+      bestGap = gap;
+      best = i;
+    }
+  }
+  return best;
+}
+
 export interface SitMsg {
   type: 'sit';
   seat: number;

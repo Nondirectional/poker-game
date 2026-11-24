@@ -111,11 +111,7 @@ export default function App() {
           onOpenRoom={() => net.send({ type: 'stand_up' })}
           onSit={(seat) => net.send({ type: 'sit', seat })}
           onAddBot={(seat) => net.send({ type: 'add_bot', seat, style: 'tag', difficulty: 'normal' })}
-          onAddBotStyle={(style, difficulty) => {
-            const taken = new Set(state.seats.filter((s) => s.playerId).map((s) => s.index));
-            const free = state.seats.map((s) => s.index).find((i) => !taken.has(i));
-            if (free !== undefined) net.send({ type: 'add_bot', seat: free, style, difficulty });
-          }}
+          onAddBotStyle={(style, difficulty) => net.send({ type: 'add_bot', seat: -1, style, difficulty })}
           canAddBot={room?.hostId === net.playerId && !state.showdown}
         />
       )}
