@@ -1,0 +1,271 @@
+/**
+ * 协议：客户端 ↔ 服务端 共享的类型。
+ * 前端只依赖这个包 + 引擎的纯函数，不接触任何 IO。
+ */
+
+export type Street = 'preflop' | 'flop' | 'turn' | 'river' | 'showdown';
+
+/** 牌，例如 "As" "Td" "2c" */
+export type Card = string;
+
+export type BotStyle = 'tag' | 'lag' | 'calling-station' | 'maniac';
+
+export type BotDifficulty = 'easy' | 'normal' | 'hard';
+
+export const BOT_STYLE_LABEL: Record<BotStyle, string> = {
+  tag: '稳健紧凶',
+  lag: '灵活松凶',
+  'calling-station': '跟注站',
+  maniac: '疯子',
+};
+
+export const BOT_DIFFICULTY_LABEL: Record<BotDifficulty, string> = {
+  easy: '简单',
+  normal: '一般',
+  hard: '困难',
+};
+
+export type PlayerId = string;
+
+export type ActionType = 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'allin';
+
+/** 玩家可以选择的动作；bet/raise 的 amount 为“本街下注总额” */
+export type PlayerMove =
+  | { type: 'fold' }
+  | { type: 'check' }
+  | { type: 'call' }
+  | { type: 'bet'; amount: number }
+  | { type: 'raise'; amount: number }
+  | { type: 'allin' };
+
+export interface PlayerAction {
+  playerId: PlayerId;
+  action: ActionType;
+  /** 本次动作投入的筹码量 */
+  amount: number;
+  /** 动作后该玩家在本街的累计下注 */
+  streetTotal: number;
+}
+
+export interface Seat {
+  index: number;
+  playerId: PlayerId | null;
+  name: string;
+  isBot: boolean;
+  isHuman: boolean;
+  isYou: boolean;
+  avatar: string;
+  stack: number;
+  /** 本手已投入的筹码总量（含盲注） */
+  committed: number;
+  /** 当前街已下注额 */
+  streetBet: number;
+  folded: boolean;
+  allIn: boolean;
+  inHand: boolean;
+  /** 仅自己可见 */
+  cards: [Card, Card] | null;
+  /** 摊牌时公开 */
+  revealedCards: [Card, Card] | null;
+  lastAction: PlayerAction | null;
+  isDealer: boolean;
+  isSb: boolean;
+  isBb: boolean;
+  /** 摊牌后该玩家赢得的筹码 */
+  wonAmount: number | null;
+  isTurn: boolean;
+  /** 轮到该玩家行动时的剩余秒数 */
+  timeLeft: number | null;
+}
+
+export interface Pots {
+  total: number;
+  main: number;
+  side: number[];
+}
+
+export interface ShowdownResult {
+  seat: number;
+  playerId: string;
+  name: string;
+  isBot: boolean;
+  cards: [Card, Card] | null;
+  handName: string;
+  best5: Card[];
+  won: number;
+}
+
+export interface ShowdownInfo {
+  results: ShowdownResult[];
+  /** 所有人弃牌、只剩一人时为 true */
+  uncontested: boolean;
+  winnerSeat: number | null;
+}
+
+export interface GameState {
+  handNumber: number;
+  street: Street;
+  board: Card[];
+  dealerIndex: number;
+  sbIndex: number;
+  bbIndex: number;
+  blinds: { sb: number; bb: number };
+  currentBet: number;
+  minRaise: number;
+  actionSeat: number | null;
+  pots: Pots;
+  seats: Seat[];
+  lastAction: PlayerAction | null;
+  showdown: ShowdownInfo | null;
+}
+
+// ---- 客户端 → 服务端 ----
+
+export interface CreateRoomMsg {
+  type: 'create_room';
+  name: string;
+  avatar: string;
+}
+
+export interface JoinRoomMsg {
+  type: 'join_room';
+  code: string;
+  name: string;
+  avatar: string;
+}
+
+export interface SitMsg {
+  type: 'sit';
+  seat: number;
+}
+
+export interface StandUpMsg {
+  type: 'stand_up';
+}
+
+export interface ActMsg {
+  type: 'act';
+  move: PlayerMove;
+}
+
+export interface StartHandMsg {
+  type: 'start_hand';
+}
+
+export interface AddBotMsg {
+  type: 'add_bot';
+  seat: number;
+  style: BotStyle;
+  difficulty: BotDifficulty;
+}
+
+export interface RemoveBotMsg {
+  type: 'remove_bot';
+  seat: number;
+}
+
+export interface SetBlindsMsg {
+  type: 'set_blinds';
+  sb: number;
+  bb: number;
+}
+
+export interface RebuyMsg {
+  type: 'rebuy';
+}
+
+export interface LeaveSeatMsg {
+  type: 'leave_seat';
+}
+
+export type ClientMsg =
+  | CreateRoomMsg
+  | JoinRoomMsg
+  | SitMsg
+  | StandUpMsg
+  | ActMsg
+  | StartHandMsg
+  | AddBotMsg
+  | RemoveBotMsg
+  | SetBlindsMsg
+  | RebuyMsg
+  | LeaveSeatMsg;
+
+// ---- 服务端 → 客户端 ----
+
+export interface RoomPlayer {
+  id: PlayerId;
+  name: string;
+  avatar: string;
+  seat: number | null;
+  stack: number;
+  connected: boolean;
+  isBot: boolean;
+  style: BotStyle | null;
+  difficulty: BotDifficulty | null;
+  ready: boolean;
+}
+
+export interface RoomState {
+  id: string;
+  code: string;
+  players: RoomPlayer[];
+  maxSeats: number;
+  blinds: { sb: number; bb: number };
+  startingStack: number;
+  handInProgress: boolean;
+  hostId: PlayerId | null;
+}
+
+export interface YourIdMsg {
+  type: 'your_id';
+  playerId: PlayerId;
+}
+
+export interface JoinedMsg {
+  type: 'joined';
+  roomId: string;
+  code: string;
+  playerId: PlayerId;
+}
+
+export interface RoomStateMsg {
+  type: 'room_state';
+  room: RoomState;
+}
+
+export interface GameStateMsg {
+  type: 'game_state';
+  state: GameState;
+}
+
+export interface ChatMsg {
+  type: 'chat';
+  from: string;
+  fromName: string;
+  text: string;
+}
+
+export interface ActionLogMsg {
+  type: 'action_log';
+  handNumber: number;
+  seat: number;
+  name: string;
+  action: ActionType;
+  amount: number;
+  text: string;
+}
+
+export interface ErrorMsg {
+  type: 'error';
+  message: string;
+}
+
+export type ServerMsg =
+  | YourIdMsg
+  | JoinedMsg
+  | RoomStateMsg
+  | GameStateMsg
+  | ChatMsg
+  | ActionLogMsg
+  | ErrorMsg;

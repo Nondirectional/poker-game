@@ -1,0 +1,28 @@
+# deps
+node_modules/
+.pnpm-store/
+# build
+dist/
+*.tsbuildinfo
+.vite/
+# runtime data
+data/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+# env / secrets
+.env
+.env.*
+!.env.example
+# logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+# editor / os
+.DS_Store
+.idea/
+.vscode/
+*.swp
+# tunnels / local
+*.local
