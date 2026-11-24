@@ -691,6 +691,11 @@ input.num {
 .card.small .corner {
   font-size: 12px;
 }
+/* "10" 两个字符：收紧字距，避免小牌上溢出 */
+.card .rank {
+  letter-spacing: -1px;
+  margin-right: -1px;
+}
 .card.small .pip {
   font-size: 22px;
   margin-top: 2px;

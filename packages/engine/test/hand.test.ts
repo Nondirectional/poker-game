@@ -200,6 +200,12 @@ describe('Hand: chip conservation fuzz', () => {
       h.start();
       const total = players.reduce((s, p) => s + p.stack, 0);
       let guard = 0;
+      // 任何时刻，所有已发出的牌（手牌 + 公共牌）必须互不重复：整副牌里每种牌只有一张
+      const assertNoDuplicates = (where: string): void => {
+        const dealt = [...h.players.flatMap((p) => p.cards), ...h.board];
+        expect(new Set(dealt).size, `seed ${seed} ${where}: duplicate cards dealt ${dealt.join(',')}`).toBe(dealt.length);
+      };
+      assertNoDuplicates('after deal');
       while (!h.isComplete) {
         const cur = h.current!;
         expect(cur, `seed ${seed}: no current player but hand not complete (street=${h.street})`).toBeTruthy();
@@ -218,6 +224,7 @@ describe('Hand: chip conservation fuzz', () => {
         expect(res.ok, `seed ${seed}: ${res.ok ? '' : res.error}`).toBe(true);
         guard++;
         expect(guard, `seed ${seed}: too many actions`).toBeLessThan(400);
+        assertNoDuplicates(`after ${move.type}`);
       }
       expect(h.players.reduce((s, p) => s + p.stack, 0), `seed ${seed} chips`).toBe(total);
       expect(h.showdown).not.toBeNull();

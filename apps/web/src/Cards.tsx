@@ -2,6 +2,8 @@ import type { Card } from '@poker/protocol';
 
 const RED = new Set(['h', 'd']);
 const SUIT_GLYPH: Record<string, string> = { s: '♠', h: '♥', d: '♦', c: '♣' };
+/** 牌面显示用点数：内部用 T 表示 10，显示时写成 10（扑克 online 牌手更习惯看 10） */
+const rankLabel = (rank: string): string => (rank === 'T' ? '10' : rank);
 
 /**
  * 单方向牌面：只有左上角一个"点数 + 花色"角标，中央是大花色；
@@ -18,7 +20,7 @@ export function CardFace({ card, small, hidden, className, style }: { card: Card
       ) : (
         <>
           <div className="corner tl">
-            <span className="rank">{rank}</span>
+            <span className="rank">{rankLabel(rank)}</span>
             <span className="suit">{SUIT_GLYPH[suit]}</span>
           </div>
           <div className="pip">{SUIT_GLYPH[suit]}</div>

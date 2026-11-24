@@ -4,6 +4,7 @@ import { Hand, createRng, describeHand, type HandPlayer } from '@poker/engine';
 import { config } from './config';
 import { saveHand, upsertPlayer } from './db';
 import { decide, randomTableTalk, type DecisionContext, type BotPersona } from './bot';
+import { sanitizeSay } from './llm';
 
 type Send = (msg: ServerMsg) => void;
 
@@ -626,7 +627,9 @@ export class Room {
     if (!cur2 || h.seatOf(cur2.id) !== seat) return;
     const legal = h.legalMoves(seat);
     const move = isLegal(decision.move, legal) ? decision.move : fallbackMove(legal);
-    this.applyMove(seat, move, decision.say ?? randomTableTalk(persona.style, move), 'bot');
+    // LLM 的发言必须经过过滤：摊牌前不得出现任何可能暴露手牌的内容；被过滤掉就改用固定话术
+    const safeSay = sanitizeSay(decision.say, [cur.cards[0]!, cur.cards[1]!], false) ?? randomTableTalk(persona.style, move);
+    this.applyMove(seat, move, safeSay, 'bot');
   }
 
   private decisionContext(seat: number): DecisionContext {

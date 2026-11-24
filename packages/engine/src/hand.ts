@@ -206,10 +206,11 @@ export class Hand {
     this.sbSeat = headsUp ? this.dealerSeat : sbIdx;
     this.bbSeat = headsUp ? sbIdx : bbIdx;
 
-    // 发牌
-    let k = 0;
+    // 发牌：从牌堆顶部逐张取（与后面 dealStreet 的 shift() 保持同一种消费方式）。
+    // 曾经这里用下标 k++ 读取而不消费牌堆，之后 dealStreet 从 deck[0] 开始翻牌，
+    // 导致公共牌与玩家手牌重复（一局出现 5 张 A）
     for (const p of this.players) {
-      p.cards = [this.deck[k++]!, this.deck[k++]!];
+      p.cards = [this.deck.shift()!, this.deck.shift()!];
     }
 
     // 盲注
