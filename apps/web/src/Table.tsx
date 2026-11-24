@@ -284,7 +284,10 @@ function SeatView({ seat, x, y, onSit, canSit, onAddBot, canAddBot }: { seat: Se
             {seat.isBb && <i className="blind-tag">BB</i>}
           </div>
           {seat.allIn && <div className="allin-tag">ALL-IN</div>}
-          <div className="seat-name">{seat.name}</div>
+          <div className="seat-name">
+            {seat.name}
+            {seat.wonAmount ? <span className="won">+{seat.wonAmount}</span> : null}
+          </div>
           <div className="seat-stack">
             {seat.stack}
             {seat.streetBet > 0 && <span className="bet">下注 {seat.streetBet}</span>}
@@ -295,7 +298,6 @@ function SeatView({ seat, x, y, onSit, canSit, onAddBot, canAddBot }: { seat: Se
             </div>
           )}
           {seat.lastAction && <div className="seat-action">{seat.lastAction}</div>}
-          {seat.wonAmount ? <div className="won">+{seat.wonAmount}</div> : null}
         </>
       )}
     </div>

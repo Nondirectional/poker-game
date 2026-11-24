@@ -701,13 +701,15 @@ export class Room {
     const h = this.hand!;
     const p = h.playerAt(seat)!;
     const stackBefore = p.stack;
+    const committedBefore = p.committed;
     const res = h.act(seat, move);
     if (!res.ok) {
       move = fallbackMove(h.legalMoves(seat));
       h.act(seat, move);
     }
     const after = h.playerAt(seat)!;
-    const paid = stackBefore - after.stack;
+    // 手牌在此动作后结束的话引擎已把赢额计入 stack，此时用本街下注差值算实际投入
+    const paid = h.isComplete ? Math.max(0, after.committed - committedBefore) : stackBefore - after.stack;
     const text = describeAction(move.type, move.type === 'bet' || move.type === 'raise' ? move.amount : move.type === 'allin' ? after.streetBet : paid);
     this.handHistory.push(`${p.name}: ${text}`);
     this.actionLog.push({ handNumber: this.handNumber, seat, name: p.name, action: move.type, amount: paid });

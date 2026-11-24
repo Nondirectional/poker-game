@@ -545,15 +545,17 @@ input.num {
 }
 .won {
   color: var(--gold);
-  font-weight: 700;
-  font-size: 14px;
+  font-weight: 800;
+  font-size: 13px;
+  margin-left: 5px;
+  text-shadow: 0 0 8px rgba(245, 196, 81, 0.6);
 }
 .sit-btn {
   font-size: 12px;
   padding: 4px 10px;
 }
 
-/* ---------- Cards ---------- */
+/* ---------- Cards（单方向：仅左上角标 + 中央大花色） ---------- */
 .card-row {
   display: flex;
   gap: 6px;
@@ -562,51 +564,57 @@ input.num {
 .card {
   width: 64px;
   height: 90px;
-  border-radius: 6px;
-  background: var(--card-face);
+  border-radius: 7px;
+  background: linear-gradient(160deg, #ffffff 0%, #f3f4f6 100%);
+  border: 1px solid rgba(0, 0, 0, 0.18);
   color: var(--card-black);
   display: grid;
-  grid-template-columns: 1fr 1.4fr;
-  grid-template-rows: 1fr 1fr;
-  padding: 4px;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto 1fr;
+  padding: 5px 4px 4px 5px;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   position: relative;
   user-select: none;
+  overflow: hidden;
 }
 .card.red {
   color: var(--card-red);
 }
 .card .corner {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 15px;
+  font-weight: 800;
   line-height: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 1px;
+  letter-spacing: -0.5px;
 }
-.card .corner.br {
-  grid-column: 2;
-  grid-row: 2;
-  justify-self: end;
-  align-self: end;
-  transform: rotate(180deg);
+.card .corner .suit {
+  font-size: 0.8em;
+  line-height: 1;
 }
 .card .pip {
   grid-column: 1 / -1;
-  grid-row: 1 / -1;
+  grid-row: 2;
   place-self: center;
-  font-size: 30px;
+  font-size: 36px;
+  line-height: 1;
+  margin-top: 4px;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
 }
 .card.small {
-  width: 40px;
-  height: 56px;
-  padding: 2px;
+  width: 42px;
+  height: 58px;
+  padding: 3px 3px 2px 4px;
+  border-radius: 5px;
 }
 .card.small .corner {
-  font-size: 11px;
+  font-size: 12px;
 }
 .card.small .pip {
-  font-size: 18px;
+  font-size: 22px;
+  margin-top: 2px;
 }
 .card.back {
   background: #1e3a8a;
