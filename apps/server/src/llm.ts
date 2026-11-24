@@ -1,5 +1,5 @@
 import type { BotStyle, BotDifficulty, PlayerMove } from '@poker/protocol';
-import { config } from './config';
+import { config, llmEnabled } from './config';
 import type { DecisionContext } from './bot';
 
 const STYLE_PROMPT: Record<BotStyle, string> = {
@@ -155,6 +155,10 @@ async function callLlm(system: string, user: string): Promise<{ content: string;
         model: config.llm.model,
         temperature: 0.8,
         max_tokens: config.llm.maxTokens,
+        // vLLM 部署的 qwen3 支持 chat_template_kwargs；其他 OpenAI 兼容服务会忽略未知字段
+        ...(config.llm.baseUrl.includes('10.100.10.21') || config.llm.model.toLowerCase().includes('qwen3')
+          ? { chat_template_kwargs: { enable_thinking: config.llm.thinking } }
+          : {}),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
@@ -175,7 +179,7 @@ async function callLlm(system: string, user: string): Promise<{ content: string;
 
 /** LLM 决策。失败/超时/不合法时返回 null，由调用方回退规则型决策。 */
 export async function llmDecision(ctx: DecisionContext, style: BotStyle, difficulty: BotDifficulty, equity: number): Promise<LlmResult | null> {
-  if (!config.llm.apiKey || config.llm.apiKey === 'replace-me') return null;
+  if (!llmEnabled()) return null;
   const { system, user } = buildPrompt(ctx, style, difficulty, equity);
   let out: { content: string; reasoning: string | null; latencyMs: number };
   try {

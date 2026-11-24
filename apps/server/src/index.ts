@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientMsg, ServerMsg } from '@poker/protocol';
-import { config, lanAddresses } from './config';
+import { config, lanAddresses, llmEnabled } from './config';
 import { Room, randomCode } from './room';
 
 // ---------------------------------------------------------------------------
@@ -277,7 +277,7 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
   const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');
   if (urlPath === '/api/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, rooms: rooms.size, sessions: sessions.size, llm: !!config.llm.apiKey && config.llm.apiKey !== 'replace-me' }));
+    res.end(JSON.stringify({ ok: true, rooms: rooms.size, sessions: sessions.size, llm: llmEnabled() }));
     return;
   }
   let filePath = normalize(join(WEB_DIST, urlPath));
@@ -355,7 +355,7 @@ server.on('close', () => clearInterval(heartbeat));
 
 const PORT = config.port;
 server.listen(PORT, '0.0.0.0', () => {
-  const llmOk = !!config.llm.apiKey && config.llm.apiKey !== 'replace-me';
+  const llmOk = llmEnabled();
   console.log('');
   console.log('  🂡 德州扑克服务器已启动');
   console.log(`  本机:   http://localhost:${PORT}`);

@@ -27,15 +27,25 @@ function int(name: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** LLM 是否可用：有 key，或显式声明服务不鉴权 */
+export function llmEnabled(): boolean {
+  const k = config.llm.apiKey.trim();
+  return !!config.llm.model && ((k.length > 0 && k !== 'replace-me') || config.llm.noAuth);
+}
+
 export const config = {
   port: int('PORT', 8787),
   llm: {
-    baseUrl: process.env.LLM_BASE_URL ?? 'http://127.0.0.1:3425/v1',
+    baseUrl: process.env.LLM_BASE_URL ?? 'http://10.100.10.21:40002/v1',
     apiKey: process.env.LLM_API_KEY ?? '',
-    model: process.env.LLM_MODEL ?? 'remote-magpie/auto/glm-5.3-flash',
+    /** 本地 vLLM 等服务不鉴权时设为 1，apiKey 为空也启用 LLM */
+    noAuth: process.env.LLM_NO_AUTH === '1' || process.env.LLM_NO_AUTH === 'true',
+    model: process.env.LLM_MODEL ?? 'qwen3.8-27b',
     timeoutMs: int('LLM_TIMEOUT_MS', 45_000),
     maxTokens: int('LLM_MAX_TOKENS', 2000),
     maxParallel: int('LLM_MAX_PARALLEL', 3),
+    /** 是否开启模型的思考模式（qwen3 的 enable_thinking）。开启后决策质量更高但慢 5–10 倍 */
+    thinking: process.env.LLM_THINKING === '1' || process.env.LLM_THINKING === 'true',
   },
   dbPath: process.env.DB_PATH ?? resolve(process.cwd(), 'data/poker.db'),
   startingStack: int('STARTING_STACK', 2000),

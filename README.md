@@ -26,7 +26,7 @@ pnpm build && pnpm start # 生产模式：先构建前端，再由服务端静�
 ```
 本机:   http://localhost:8788
 局域网: http://192.168.31.61:8788
-LLM:    remote-magpie/auto/glm-5.3-flash ✓
+LLM:    qwen3.8-27b ✓
 ```
 
 - **单人玩**：创建房间 → 入座 → 点空位上的「+ 机器人」（或「房间信息」里一键添加）→ 有机器人入座后自动开局。
@@ -37,9 +37,11 @@ LLM:    remote-magpie/auto/glm-5.3-flash ✓
 | 变量 | 说明 |
 |---|---|
 | `PORT` | 服务端口（默认 8787；仓库里的 `.env` 用 8788 因为 8787 被占用） |
-| `LLM_BASE_URL` | OpenAI 兼容接口地址（如 `http://127.0.0.1:3425/v1`） |
-| `LLM_API_KEY` | 密钥；留空或 `replace-me` 则机器人全部走规则引擎 |
-| `LLM_MODEL` | 模型名 |
+| `LLM_BASE_URL` | OpenAI 兼容接口地址（当前为内网 vLLM：`http://10.100.10.21:40002/v1`） |
+| `LLM_API_KEY` | 密钥；服务不鉴权时留空并设 `LLM_NO_AUTH=1` |
+| `LLM_NO_AUTH` | `1` = 服务无需鉴权，apiKey 为空也启用大模型；两者都没有则机器人全部走规则引擎 |
+| `LLM_MODEL` | 模型名（当前 `qwen3.8-27b`） |
+| `LLM_THINKING` | qwen3 思考模式：`0` 关闭（约 1 秒/次，默认）；`1` 开启（约 8 秒/次，决策更深思熟虑）。非 qwen3 模型忽略 |
 | `LLM_TIMEOUT_MS` / `LLM_MAX_TOKENS` / `LLM_MAX_PARALLEL` | 超时、最大输出 token（推理模型建议 ≥1500）、最大并发请求数 |
 
 > API Key 只在服务端使用，浏览器永远接触不到。
