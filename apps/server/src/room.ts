@@ -39,7 +39,7 @@ function rotate<T>(arr: T[], k: number): T[] {
 }
 
 export function isLegal(move: PlayerMove, legal: Legal): boolean {
-  switch (move.type) {
+  switch (move?.type) {
     case 'fold':
       return !legal.canCheck;
     case 'check':
@@ -47,11 +47,38 @@ export function isLegal(move: PlayerMove, legal: Legal): boolean {
     case 'call':
       return legal.canCall;
     case 'bet':
-      return legal.canBet && move.amount >= legal.minRaiseTo && move.amount <= legal.maxRaiseTo;
+      return legal.canBet && isFinite(move.amount) && move.amount >= legal.minRaiseTo && move.amount <= legal.maxRaiseTo;
     case 'raise':
-      return legal.canRaise && move.amount >= legal.minRaiseTo && move.amount <= legal.maxRaiseTo;
+      return legal.canRaise && isFinite(move.amount) && move.amount >= legal.minRaiseTo && move.amount <= legal.maxRaiseTo;
     case 'allin':
       return legal.allInAmount > 0;
+    default:
+      return false;
+  }
+}
+
+/** 给人类玩家的动作校验：返回具体原因，便于客户端提示 */
+export function illegalReason(move: PlayerMove, legal: Legal): string | null {
+  if (!move || typeof move.type !== 'string') return '动作格式错误';
+  switch (move.type) {
+    case 'fold':
+      return legal.canCheck ? '可以免费过牌，确定要弃牌？（请用过牌）' : null;
+    case 'check':
+      return legal.canCheck ? null : '当前无法过牌，需跟注';
+    case 'call':
+      return legal.canCall ? null : '无需跟注';
+    case 'bet':
+    case 'raise': {
+      if (typeof move.amount !== 'number' || !isFinite(move.amount)) return '下注金额无效';
+      if (move.type === 'bet' ? !legal.canBet : !legal.canRaise) return '当前不能加注';
+      if (move.amount < legal.minRaiseTo) return `至少加注到 ${legal.minRaiseTo}`;
+      if (move.amount > legal.maxRaiseTo) return '筹码不足';
+      return null;
+    }
+    case 'allin':
+      return legal.allInAmount > 0 ? null : '当前不能全下';
+    default:
+      return '未知动作';
   }
 }
 
@@ -308,6 +335,7 @@ export class Room {
     if (o) {
       o.send = null;
       o.player.connected = false;
+      this.broadcastRoom();
     }
     this.maybeCleanup();
   }
@@ -580,6 +608,8 @@ export class Room {
       minRaiseTo: legal.minRaiseTo,
       maxRaiseTo: legal.maxRaiseTo,
       canCheck: legal.canCheck,
+      canBet: legal.canBet,
+      canRaise: legal.canRaise,
       stack: p.stack,
       committed: p.committed,
       opponents: inHand.length - 1,
@@ -626,7 +656,9 @@ export class Room {
     if (seat < 0) throw new Error('你尚未入座');
     const cur = h.current;
     if (!cur || h.seatOf(cur.id) !== seat) throw new Error('还没轮到你');
-    if (!isLegal(move, h.legalMoves(seat))) throw new Error('不合法的动作');
+    const legal = h.legalMoves(seat);
+    const reason = illegalReason(move, legal);
+    if (reason) throw new Error(reason);
     this.applyMove(seat, move, null, 'human');
   }
 

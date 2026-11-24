@@ -13,6 +13,8 @@ export interface DecisionContext {
   minRaiseTo: number;
   maxRaiseTo: number;
   canCheck: boolean;
+  canBet: boolean;
+  canRaise: boolean;
   stack: number;
   committed: number;
   opponents: number;
@@ -95,7 +97,7 @@ function mk(kind: 'fold' | 'check' | 'call' | 'bet' | 'raise', amount: number, e
 export function ruleDecision(ctx: DecisionContext, style: BotStyle, difficulty: BotDifficulty): Decision {
   const sp = STYLE[style]!;
   const dp = DIFF[difficulty]!;
-  const eq = estimateEquity(ctx.hole, ctx.board, Math.max(1, ctx.opponentsInHand - 1), { iterations: ctx.street === 'preflop' ? 400 : 700 });
+  const eq = estimateEquity(ctx.hole, ctx.board, Math.max(1, ctx.opponentsInHand), { iterations: ctx.street === 'preflop' ? 400 : 700 });
   const noisy = eq + (Math.random() - 0.5) * 2 * dp.noise;
 
   const potOdds = ctx.toCall > 0 ? ctx.toCall / (ctx.pot + ctx.toCall) : 0;
@@ -104,22 +106,38 @@ export function ruleDecision(ctx: DecisionContext, style: BotStyle, difficulty: 
   const maxTo = ctx.maxRaiseTo;
   const minTo = ctx.minRaiseTo;
 
+  // 非超强牌不应把一次加注无意变成全下：单次投入封顶为本手剩余筹码的 35%（浅筹码或超强牌除外）
+  // 多人底池胜率天然更低，"超强"阈值随对手数上调
+  const veryStrong = noisy > 0.8 + 0.035 * ctx.opponentsInHand;
+  const depth = (ctx.stack + ctx.committed) / ctx.bb;
+  const softCap = veryStrong || depth < 20 ? maxTo : Math.max(Math.round(ctx.stack * 0.3), ctx.currentBet);
+  /** 把加注目标额压到软上限内；返回 -1 表示"与其勉强加注不如跟注" */
+  const capRaiseTo = (target: number): number => {
+    if (target <= softCap) return Math.max(minTo, Math.min(maxTo, Math.round(target)));
+    if (minTo > softCap && !veryStrong) return -1;
+    return Math.max(minTo, Math.min(maxTo, Math.round(softCap)));
+  };
+  /** 下注/加注到的目标额：底池比例 → 软上限 → 合法区间。返回 -1 表示"不值得下注/加注" */
   const betTo = (frac: number): number => {
     const target = Math.round(ctx.currentBet + ctx.pot * frac);
-    return Math.max(minTo, Math.min(maxTo, target));
+    if (ctx.canBet || ctx.canRaise) return capRaiseTo(target);
+    return -1;
   };
 
   // --- 翻牌前 ---
   if (ctx.street === 'preflop') {
     if (ctx.toCall === 0) {
       // BB option
-      if (noisy > raiseAt && rand() < 0.7) return mk('raise', betTo(randBetween(sp.betSize[0]!, sp.betSize[1]!) + 0.6), eq);
+      if (noisy > raiseAt && rand() < 0.7) { const r = betTo(randBetween(sp.betSize[0]!, sp.betSize[1]!) + 0.6); if (r >= 0) return mk('raise', r, eq); }
       return mk('check', 0, eq);
     }
     const limpOnly = ctx.toCall <= ctx.bb;
     if (noisy > raiseAt && rand() < 0.75) {
-      const target = limpOnly ? Math.round(ctx.bb * randBetween(2.5, 3.5) + ctx.opponents * ctx.bb) : Math.max(minTo, Math.round(ctx.currentBet * 2.5 + ctx.pot * 0.3));
-      return mk('raise', Math.max(minTo, Math.min(maxTo, target)), eq);
+      if (!ctx.canRaise) return mk('call', 0, eq);
+      const target = limpOnly ? Math.round(ctx.bb * randBetween(2.5, 3.5) + ctx.opponents * ctx.bb) : Math.round(ctx.currentBet * 2.5 + ctx.pot * 0.3);
+      const capped = capRaiseTo(target);
+      if (capped < 0) return mk('call', 0, eq);
+      return mk('raise', capped, eq);
     }
     if (noisy > enter || rand() < sp.stickiness * 0.15) return mk('call', 0, eq);
     return mk('fold', 0, eq);
@@ -131,18 +149,18 @@ export function ruleDecision(ctx: DecisionContext, style: BotStyle, difficulty: 
   const canBluff = rand() < sp.bluffFreq * dp.bluffMul * (ctx.street === 'river' ? 0.5 : 1);
 
   if (ctx.toCall === 0) {
-    if (strong) return mk('bet', betTo(randBetween(sp.betSize[0], sp.betSize[1])), eq);
-    if (good && rand() < 0.4) return mk('bet', betTo(0.5), eq);
-    if (canBluff && rand() < 0.5) return mk('bet', betTo(0.6), eq);
+    if (strong) { const b = betTo(randBetween(sp.betSize[0], sp.betSize[1])); if (b >= 0) return mk('bet', b, eq); }
+    if (good && rand() < 0.4) { const b = betTo(0.5); if (b >= 0) return mk('bet', b, eq); }
+    if (canBluff && rand() < 0.5) { const b = betTo(0.6); if (b >= 0) return mk('bet', b, eq); }
     return mk('check', 0, eq);
   }
 
   if (strong) {
-    if (rand() < 0.65) return mk('raise', betTo(randBetween(0.8, 1.3)), eq);
+    if (rand() < 0.65) { const r = betTo(randBetween(0.8, 1.3)); if (r >= 0) return mk('raise', r, eq); }
     return mk('call', 0, eq);
   }
   if (good && (noisy > potOdds + 0.05 || rand() < sp.stickiness)) return mk('call', 0, eq);
-  if (canBluff && rand() < 0.35 && ctx.toCall < ctx.pot * 0.5) return mk('raise', betTo(1.0), eq);
+  if (canBluff && rand() < 0.35 && ctx.toCall < ctx.pot * 0.5) { const r = betTo(1.0); if (r >= 0) return mk('raise', r, eq); }
   if (rand() < sp.stickiness * 0.6 && ctx.toCall <= ctx.pot * 0.35) return mk('call', 0, eq);
   return mk('fold', 0, eq);
 }
@@ -219,7 +237,7 @@ export interface BotPersona {
 /** 机器人决策：先估胜率 → 按难度决定是否用 LLM → 失败回退规则型 */
 export async function decide(ctx: DecisionContext, persona: BotPersona): Promise<{ decision: Decision; thinkMs: number }> {
   const t0 = Date.now();
-  const equity = estimateEquity(ctx.hole, ctx.board, Math.max(1, ctx.opponentsInHand - 1), { iterations: ctx.street === 'preflop' ? 400 : 700 });
+  const equity = estimateEquity(ctx.hole, ctx.board, Math.max(1, ctx.opponentsInHand), { iterations: ctx.street === 'preflop' ? 400 : 700 });
   let decision: Decision | null = null;
   if (shouldUseLlm(persona.difficulty)) {
     const r = await llmDecision(ctx, persona.style, persona.difficulty, equity);
