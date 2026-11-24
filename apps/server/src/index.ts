@@ -130,8 +130,14 @@ async function handle(session: Session, msg: ClientMsg): Promise<void> {
         err(session, '无法重连：座位已释放');
         return;
       }
+      // 同一身份的旧连接（如重复标签页）踢掉，避免两个 socket 同时收消息
+      const old = sessions.get(msg.playerId);
+      if (old && old !== session && old.ws) {
+        try { old.ws.close(4001, '该身份已在别处重连'); } catch { /* ignore */ }
+        old.ws = null;
+        old.room = null;
+      }
       sessions.delete(msg.playerId);
-      session.room = room;
       send(session.ws, { type: 'your_id', playerId: msg.playerId });
       send(session.ws, { type: 'room_state', room: room.roomState() });
       const gs = room.gameState(msg.playerId);

@@ -41,6 +41,8 @@ export const config = {
   startingStack: int('STARTING_STACK', 2000),
   maxSeats: 9,
   actionTimeoutSec: int('ACTION_TIMEOUT_SEC', 60),
+  /** 断线玩家轮到时的自动行动等待（秒） */
+  disconnectedActionSec: int('DISCONNECTED_ACTION_SEC', 5),
   botThinkMinMs: int('BOT_THINK_MIN_MS', 900),
   botThinkMaxMs: int('BOT_THINK_MAX_MS', 2600),
 };

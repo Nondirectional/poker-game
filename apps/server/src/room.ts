@@ -335,7 +335,17 @@ export class Room {
     if (o) {
       o.send = null;
       o.player.connected = false;
+      // 若正轮到该玩家行动，把等待时间缩短为断线自动行动时长
+      const seat = this.seatOf(playerId);
+      const h = this.hand;
+      if (seat >= 0 && h && !h.isComplete && h.actionSeat === seat) {
+        this.turnDeadline = Math.min(this.turnDeadline, Date.now() + config.disconnectedActionSec * 1000);
+        if (this.actionTimer) clearTimeout(this.actionTimer);
+        const s = seat;
+        this.actionTimer = setTimeout(() => this.onTimeout(s), Math.max(0, this.turnDeadline - Date.now()));
+      }
       this.broadcastRoom();
+      this.reevaluateAutoStart();
     }
     this.maybeCleanup();
   }
@@ -378,6 +388,7 @@ export class Room {
     this.standing.push(o);
     this.reassignHostIfNeeded();
     this.broadcastRoom();
+    this.reevaluateAutoStart();
   }
 
   /** 离开房间 */
@@ -390,6 +401,7 @@ export class Room {
     this.standing = this.standing.filter((o) => o.player.id !== playerId);
     if (this.hostId === playerId) this.hostId = this.occupantList()[0]?.player.id ?? this.standing[0]?.player.id ?? null;
     this.broadcastRoom();
+    this.reevaluateAutoStart();
     this.maybeCleanup();
   }
 
@@ -444,6 +456,7 @@ export class Room {
     if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束');
     this.occupants[seat] = null;
     this.broadcastRoom();
+    this.reevaluateAutoStart();
   }
 
   setBlinds(playerId: string, sb: number, bb: number): void {
@@ -480,16 +493,35 @@ export class Room {
   // 手牌流程
   // ---------------------------------------------------------------------
 
-  private maybeAutoStart(delayMs = 1500): void {
-    if (this.inProgress || this.autoStartTimer) return;
+  /** 是否满足自动开局：≥2 名有筹码玩家，且至少一个在线真人 + 一个机器人 */
+  private canAutoStart(): boolean {
     const alive = this.alive();
     const hasHuman = alive.some((o) => !o.player.isBot && o.send !== null);
     const hasBot = alive.some((o) => o.player.isBot);
-    if (alive.length >= 2 && hasHuman && hasBot) {
-      this.autoStartTimer = setTimeout(() => {
-        this.autoStartTimer = null;
-        if (!this.inProgress) this.beginHand();
-      }, delayMs);
+    return alive.length >= 2 && hasHuman && hasBot;
+  }
+
+  private maybeAutoStart(delayMs = 1500): void {
+    if (this.inProgress || this.autoStartTimer) return;
+    if (!this.canAutoStart()) return;
+    this.autoStartTimer = setTimeout(() => {
+      this.autoStartTimer = null;
+      // 定时器挂起期间房间可能变化（真人站起/离开、机器人被移除），触发时再校验一次
+      if (!this.inProgress && this.canAutoStart()) {
+        try {
+          this.beginHand();
+        } catch (e) {
+          console.warn('[room] 自动开局失败:', (e as Error).message);
+        }
+      }
+    }, delayMs);
+  }
+
+  /** 房间成员变化后重新评估：不满足条件就取消挂起的自动开局 */
+  private reevaluateAutoStart(): void {
+    if (this.autoStartTimer && !this.canAutoStart()) {
+      clearTimeout(this.autoStartTimer);
+      this.autoStartTimer = null;
     }
   }
 
@@ -550,6 +582,9 @@ export class Room {
       const gen = this.gen;
       const think = config.botThinkMinMs + Math.random() * (config.botThinkMaxMs - config.botThinkMinMs);
       this.botTimer = setTimeout(() => void this.runBot(seat!, gen), think);
+    } else if (o.send === null) {
+      // 断线玩家：快速自动过牌/跟注，避免整桌等待
+      this.actionTimer = setTimeout(() => this.onTimeout(seat!), config.disconnectedActionSec * 1000);
     } else {
       this.actionTimer = setTimeout(() => this.onTimeout(seat!), config.actionTimeoutSec * 1000);
     }
