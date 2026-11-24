@@ -445,7 +445,7 @@ input.num {
 /* Seats on the ellipse */
 .seat {
   position: absolute;
-  width: 150px;
+  width: 130px;
   /* 锚点 (x,y)：x 为座位中心，y 为"靠桌心一侧的边" */
   transform: translate(-50%, 0) scale(0.95);
   transform-origin: top center;
@@ -470,6 +470,89 @@ input.num {
   transform: translate(-50%, -100%) scale(1);
 }
 
+/* 横向座位块（两侧）：以锚点为中心，头像 | 名字筹码动作 | 手牌 横向排列；左侧镜像 */
+.seat.side {
+  width: 190px;
+  transform: translate(-50%, -50%) scale(0.95);
+  transform-origin: center center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+/* 头像靠桌边、手牌朝桌心：右侧 DOM 反排，左侧正排 */
+.seat.side.right {
+  flex-direction: row-reverse;
+}
+.seat.side.left {
+  flex-direction: row;
+}
+.seat.side.turn {
+  transform: translate(-50%, -50%) scale(1);
+}
+.seat.side .seat-avatar {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.seat.side .seat-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  position: relative;
+}
+.seat.side .seat-name {
+  max-width: 66px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.2;
+  font-size: 12px;
+}
+.seat.side .seat-stack {
+  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 6px;
+}
+/* 横向座位：下注额另起一行，避免和筹码并排撑宽 */
+.seat.side .seat-stack .bet {
+  margin-left: 0;
+}
+.seat.side .allin-tag {
+  top: -14px;
+  left: 50%;
+  margin-left: -22px;
+}
+/* 庄家钮挂在头像外侧上角：右侧座位头像在右端，左侧座位头像在左端 */
+.seat.side .dealer-btn {
+  left: auto;
+  right: 0;
+  top: -8px;
+  margin-left: 0;
+}
+.seat.side.left .dealer-btn {
+  right: auto;
+  left: 0;
+}
+.seat.side .seat-cards {
+  flex: 0 0 auto;
+  margin-top: 0;
+}
+/* 竖向座位块里的信息列（名字 / 筹码 / 动作标签） */
+.seat.upper .seat-info,
+.seat.lower .seat-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  position: relative;
+}
 .seat.turn .seat-avatar {
   box-shadow: 0 0 0 3px var(--gold), 0 0 18px rgba(245, 196, 81, 0.7);
 }
@@ -513,6 +596,7 @@ input.num {
   position: absolute;
   left: 50%;
   top: -6px;
+  z-index: 2;
   margin-left: -10px;
   width: 20px;
   height: 20px;
@@ -542,8 +626,9 @@ input.num {
 }
 .allin-tag {
   position: absolute;
-  top: -8px;
-  right: 10px;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
   background: var(--red);
   color: #fff;
   font-size: 10px;
@@ -553,6 +638,13 @@ input.num {
 }
 .seat-cards {
   margin-top: 2px;
+}
+/* 两张小牌部分重叠：横向座位块用 */
+.card-row.overlap {
+  gap: 0;
+}
+.card-row.overlap .card + .card {
+  margin-left: -26px;
 }
 .seat-action {
   font-size: 12px;

@@ -140,7 +140,7 @@ export interface JoinRoomMsg {
 }
 
 /** 9 个座位沿椭圆分布的角度（从顶部顺时针，度），前端排版与自动选座共用 */
-export const SEAT_ANGLES = [-90, -50, -10, 30, 70, 110, 150, 190, 230] as const;
+export const SEAT_ANGLES = [-90, -52, -12, 26, 70, 114, 154, 194, 232] as const;
 
 /** 两个座位在椭圆上的角度间隔（度，0–180） */
 export function seatAngleGap(a: number, b: number): number {

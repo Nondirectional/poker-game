@@ -39,12 +39,14 @@ interface RowProps {
   animIn?: readonly Card[];
   /** 摊牌翻牌动画 */
   reveal?: boolean;
+  /** 两张牌部分重叠（横向座位块空间紧张时使用） */
+  overlap?: boolean;
 }
 
-export function CardRow({ cards, small, hidden, dealing, animIn, reveal }: RowProps) {
+export function CardRow({ cards, small, hidden, dealing, animIn, reveal, overlap }: RowProps) {
   const animSet = animIn ? new Set(animIn) : null;
   return (
-    <div className="card-row">
+    <div className={`card-row ${overlap ? 'overlap' : ''}`}>
       {cards.map((c, i) => {
         const card = c ?? 'As';
         let cls = '';
