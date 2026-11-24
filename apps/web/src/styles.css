@@ -442,39 +442,13 @@ input.num {
   font-size: 13px;
 }
 
-/* Seats on the ellipse */
+/* Seats on the ellipse：全部横向布局，以椭圆上的锚点 (x,y) 为块中心 */
 .seat {
   position: absolute;
-  width: 130px;
-  /* 锚点 (x,y)：x 为座位中心，y 为"靠桌心一侧的边" */
-  transform: translate(-50%, 0) scale(0.95);
-  transform-origin: top center;
-  text-align: center;
-}
-/* 上半圈与两侧：锚点在头像上沿，块向下生长（朝桌心） */
-.seat.upper {
-  top: 0;
-  margin-top: -8px;
-}
-/* 下半圈：锚点在手牌下沿，块向上生长（朝桌心） */
-.seat.lower {
-  margin-top: 8px;
-  transform: translate(-50%, -100%) scale(0.95);
-  transform-origin: bottom center;
-}
-/* 轮到行动时放大 5%，不改变锚点 */
-.seat.upper.turn {
-  transform: translate(-50%, 0) scale(1);
-}
-.seat.lower.turn {
-  transform: translate(-50%, -100%) scale(1);
-}
-
-/* 横向座位块（两侧）：以锚点为中心，头像 | 名字筹码动作 | 手牌 横向排列；左侧镜像 */
-.seat.side {
   width: 190px;
   transform: translate(-50%, -50%) scale(0.95);
   transform-origin: center center;
+  text-align: center;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -487,7 +461,8 @@ input.num {
 .seat.side.left {
   flex-direction: row;
 }
-.seat.side.turn {
+/* 轮到行动时放大 5%，锚点不变 */
+.seat.turn {
   transform: translate(-50%, -50%) scale(1);
 }
 .seat.side .seat-avatar {
@@ -543,15 +518,6 @@ input.num {
 .seat.side .seat-cards {
   flex: 0 0 auto;
   margin-top: 0;
-}
-/* 竖向座位块里的信息列（名字 / 筹码 / 动作标签） */
-.seat.upper .seat-info,
-.seat.lower .seat-info {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1px;
-  position: relative;
 }
 .seat.turn .seat-avatar {
   box-shadow: 0 0 0 3px var(--gold), 0 0 18px rgba(245, 196, 81, 0.7);

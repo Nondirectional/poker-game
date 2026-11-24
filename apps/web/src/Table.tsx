@@ -22,8 +22,6 @@ interface Props {
 
 /** 9 个座位沿椭圆分布（角度从顶部顺时针），与服务端自动选座共用同一张表 */
 const ANGLES = SEAT_ANGLES;
-/** 采用横向布局的座位索引（左右两侧各两个） */
-const SIDE_SEATS = [2, 3, 6, 7];
 
 export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot }: Props) {
   const me = state.seats.find((s) => s.isYou);
@@ -148,26 +146,21 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
           const angle = (ANGLES[i] ?? 0) * (Math.PI / 180);
           // 椭圆参数：半径按百分比
           const rx = 42;
-          const ry = 44;
+          const ry = 43;
           const x = 50 + rx * Math.cos(angle);
           const sy = Math.sin(angle);
-          // 三种座位块形态：
-          //  - 竖向·下半圈（70°/114°）：锚点在手牌下沿，整块向上生长，不侵入底部操作区
-          //  - 竖向·上半圈（-90°/-52°/232°）：锚点在头像上沿，向下生长
-          //  - 横向·两侧（-12°/26°/154°/194°）：头像 | 名字筹码 | 手牌 并排，块高只有 ~60px，
-          //    以锚点为中心居中。9 人满员时上半圈与下半圈在两侧只隔 ~140px，竖向块（各 ~170px）必然重叠，横向块才放得下
-          const side = SIDE_SEATS.includes(i);
-          const bottom = !side && sy >= 0.3;
-          // 上半圈略向上提（顶部座位块向下长约 160px，不能压到中央公共牌）
-          const y = bottom ? 50 + ry * sy * 0.92 : side ? 50 + ry * sy * (sy > 0 ? 0.86 : 1.0) : 50 + ry * sy * 0.99 + 1.5;
+          // 所有座位统一横向布局：头像 | 名字/筹码/下注 | 手牌 并排，块高只有 ~56px，以椭圆上的锚点为中心。
+          // 之前竖向块（头像在上、手牌在下）高 ~178px，9 人满员时上半圈与下半圈在两侧必然重叠；
+          // 横向块之间任意相邻座位在 x 或 y 方向都有 ≥ 87px 的间隔。
+          // 头像靠桌边、手牌朝桌心：右半圆 DOM 反排，左半圆正排
+          const y = 50 + ry * sy;
           return (
             <SeatView
               key={i}
               seat={s}
               x={x}
               y={y}
-              bottom={bottom}
-              side={side ? (Math.cos(angle) > 0 ? 'right' : 'left') : null}
+              side={Math.cos(angle) >= 0 ? 'right' : 'left'}
               onSit={onSit}
               canSit={!me?.inHand}
               onAddBot={onAddBot}
@@ -342,7 +335,6 @@ interface SeatViewProps {
   seat: Seat;
   x: number;
   y: number;
-  bottom: boolean;
   onSit: (s: number) => void;
   canSit: boolean;
   onAddBot: (s: number) => void;
@@ -353,14 +345,14 @@ interface SeatViewProps {
   justFolded: boolean;
   /** 当前动画事件 id（用于驱动弃牌的一次性定时器） */
   eventsId: number;
-  /** 横向布局及方向 */
-  side: 'left' | 'right' | null;
+  /** 横向布局方向：头像靠桌边、手牌朝桌心 */
+  side: 'left' | 'right';
   street: string;
   betRef: (el: HTMLSpanElement | null) => void;
   avatarRef: (el: HTMLDivElement | null) => void;
 }
 
-function SeatView({ seat, x, y, bottom, side, onSit, canSit, onAddBot, canAddBot, dealing, justFolded, eventsId, street, betRef, avatarRef }: SeatViewProps) {
+function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealing, justFolded, eventsId, street, betRef, avatarRef }: SeatViewProps) {
   const cards = seat.cards ?? seat.revealedCards;
   const showHidden = seat.inHand && !seat.folded && !cards && !seat.isYou;
   const empty = !seat.playerId;
@@ -393,7 +385,7 @@ function SeatView({ seat, x, y, bottom, side, onSit, canSit, onAddBot, canAddBot
 
   return (
     <div
-      className={`seat ${side ? `side ${side}` : bottom ? 'lower' : 'upper'} ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''} ${seat.wonAmount ? 'winner' : ''}`}
+      className={`seat side ${side} ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''} ${seat.wonAmount ? 'winner' : ''}`}
       style={{ left: `${x}%`, top: `${y}%` }}
       key={seat.index}
     >
@@ -441,9 +433,9 @@ function SeatView({ seat, x, y, bottom, side, onSit, canSit, onAddBot, canAddBot
           {(cards || showHidden || showFoldCards) && (
             <div className={`seat-cards ${showFoldCards ? 'folding' : ''}`}>
               {cards ? (
-                <CardRow key={`${seat.index}-${revealKey}-${cards[0]}`} cards={cards} small reveal={revealKey > 0 && !!seat.revealedCards} dealing={dealing && !seat.revealedCards} overlap={!!side} />
+                <CardRow key={`${seat.index}-${revealKey}-${cards[0]}`} cards={cards} small reveal={revealKey > 0 && !!seat.revealedCards} dealing={dealing && !seat.revealedCards} overlap />
               ) : (
-                <CardRow cards={hiddenPair} small hidden dealing={dealing} overlap={!!side} />
+                <CardRow cards={hiddenPair} small hidden dealing={dealing} overlap />
               )}
             </div>
           )}
