@@ -207,6 +207,7 @@ export class Room {
         cards: null,
         revealedCards: null,
         lastAction: null,
+        lastActionStreet: null,
         isDealer: false,
         isSb: false,
         isBb: false,
@@ -266,6 +267,7 @@ export class Room {
         cards,
         revealedCards: revealed,
         lastAction: null,
+        lastActionStreet: null,
         isDealer: h.dealerSeat === i,
         isSb: h.smallBlindSeat === i,
         isBb: h.bigBlindSeat === i,
@@ -275,7 +277,10 @@ export class Room {
       });
     }
     for (const hp of h.players) {
-      if (hp.lastAction) seats[hp.seat]!.lastAction = describeAction(hp.lastAction.action, hp.lastAction.action === 'bet' || hp.lastAction.action === 'raise' ? hp.lastAction.streetTotal : hp.lastAction.amount);
+      if (hp.lastAction) {
+        seats[hp.seat]!.lastAction = describeAction(hp.lastAction.action, hp.lastAction.action === 'bet' || hp.lastAction.action === 'raise' ? hp.lastAction.streetTotal : hp.lastAction.amount);
+        seats[hp.seat]!.lastActionStreet = hp.lastAction.street;
+      }
     }
     if (this.lastResult) {
       for (const r of this.lastResult.results) if (seats[r.seat]) seats[r.seat]!.wonAmount = r.won;

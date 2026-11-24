@@ -45,6 +45,8 @@ export interface PlayerAction {
   amount: number;
   /** 动作后该玩家在本街的累计下注 */
   streetTotal: number;
+  /** 动作发生在哪条街 */
+  street: Street;
 }
 
 export interface Seat {
@@ -69,6 +71,8 @@ export interface Seat {
   revealedCards: [Card, Card] | null;
   /** 上一次动作的可读文本，例如 "加注到 60" */
   lastAction: string | null;
+  /** 上一次动作发生在哪条街；前端只显示当前街的标签 */
+  lastActionStreet: Street | null;
   isDealer: boolean;
   isSb: boolean;
   isBb: boolean;

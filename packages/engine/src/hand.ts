@@ -348,7 +348,7 @@ export class Hand {
     p.acted = true;
     this.actedThisStreet.add(seat);
 
-    const action: PlayerAction = { playerId: p.id, action: actionType, amount: pay, streetTotal: p.streetBet };
+    const action: PlayerAction = { playerId: p.id, action: actionType, amount: pay, streetTotal: p.streetBet, street: this.street };
     p.lastAction = action;
     this.actions.push(action);
     this.events.push({ type: 'action', message: this.describeAction(p, action, call) });

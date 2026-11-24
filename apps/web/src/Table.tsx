@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { GameState, PlayerMove, Seat } from '@poker/protocol';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Card, GameState, PlayerMove, Seat } from '@poker/protocol';
 import { BOT_STYLE_LABEL, SEAT_ANGLES, pickFreeSeat, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
+import { flyChips, useCountUp, useHandEvents, type HandEvents } from './useHandAnim';
 
 interface Props {
   state: GameState;
@@ -44,11 +45,54 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
 
   const act = (move: PlayerMove) => onAct(move);
 
-  const [pot, mainPot, sidePots] = useMemo(() => {
-    const total = state.pots.total;
-    const main = state.pots.main;
-    return [total, main, state.pots.side] as const;
-  }, [state.pots]);
+  // 底池数字滚动
+  const potShown = useCountUp(state.pots.total);
+  const sidePots = state.pots.side;
+  const mainPot = state.pots.main;
+
+  /* ---------- 动画事件 ---------- */
+  const events = useHandEvents(state);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const potRef = useRef<HTMLDivElement>(null);
+  const avatarRefs = useRef<(HTMLDivElement | null)[]>([]);
+  // 每个座位最后一次出现"下注 N"胶囊时的位置（街切换时 .bet 已卸载，仍能从原位起飞）
+  const betPosRef = useRef<({ x: number; y: number } | null)[]>([]);
+  const [potBump, setPotBump] = useState(0);
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const e = events;
+    // 收注：从各座位"下注 N"最后出现的位置飞向底池
+    if (e.collectBets.length > 0) {
+      const pot = potRef.current;
+      for (const { seat, amount } of e.collectBets) {
+        const chips = Math.min(5, 1 + Math.floor(amount / Math.max(1, state.blinds.bb)));
+        flyChips(wrap, pot, betPosRef.current[seat] ?? avatarRefs.current[seat], chips, 45, 6);
+      }
+      setPotBump((n) => n + 1);
+    }
+    // 摊牌：底池飞向赢家
+    if (e.winners.length > 0) {
+      const pot = potRef.current;
+      for (const { seat, amount } of e.winners) {
+        const chips = Math.min(6, 2 + Math.floor(amount / Math.max(1, state.blinds.bb * 4)));
+        window.setTimeout(() => flyChips(wrap, avatarRefs.current[seat] ?? null, pot, chips, 50), 650);
+      }
+    }
+  }, [events, state.blinds.bb]);
+
+  useEffect(() => {
+    if (potBump === 0) return;
+    const el = potRef.current;
+    if (!el) return;
+    el.classList.remove('bump');
+    // 强制重排以重启动画
+    void el.offsetWidth;
+    el.classList.add('bump');
+  }, [potBump]);
+
+  const dealing = events.newHand;
 
   return (
     <div className="table-screen">
@@ -68,7 +112,7 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
         </div>
       </div>
 
-      <div className="table-wrap">
+      <div className="table-wrap" ref={wrapRef}>
         <div className="table-felt">
           <div className="table-rim" />
           <div className="table-inner">
@@ -76,13 +120,13 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
               {state.board.length === 0 ? (
                 <div className="board-placeholder">{state.street === 'preflop' ? '等待翻牌…' : ''}</div>
               ) : (
-                <CardRow cards={state.board} />
+                <CardRow cards={state.board} animIn={events.newBoard} dealing={dealing} />
               )}
             </div>
-            <div className="pot-area">
+            <div className="pot-area" ref={potRef}>
               <div className="pot-chips" />
               <div className="pot-text">
-                底池 <b>{pot}</b>
+                底池 <b>{potShown}</b>
                 {sidePots.length > 0 && <span className="dim"> · 主池 {mainPot}</span>}
                 {sidePots.map((s, i) => (
                   <span key={i} className="dim">
@@ -110,7 +154,31 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
           const bottom = sy >= 0.3;
           // 上半圈略向上提（顶部座位块向下长约 160px，不能压到中央公共牌）
           const y = bottom ? 50 + ry * sy * 0.92 : 50 + ry * sy * 0.99 + 1.5;
-          return <SeatView key={i} seat={s} x={x} y={y} bottom={bottom} onSit={onSit} canSit={!me?.inHand} onAddBot={onAddBot} canAddBot={i === botSeat} />;
+          return (
+            <SeatView
+              key={i}
+              seat={s}
+              x={x}
+              y={y}
+              bottom={bottom}
+              onSit={onSit}
+              canSit={!me?.inHand}
+              onAddBot={onAddBot}
+              canAddBot={i === botSeat}
+              dealing={dealing}
+              justFolded={events.foldSeats.includes(i)}
+              eventsId={events.id}
+              street={state.street}
+              betRef={(el) => {
+                if (el) {
+                  const r = el.getBoundingClientRect();
+                  const w = wrapRef.current?.getBoundingClientRect();
+                  if (w) betPosRef.current[i] = { x: r.left + r.width / 2 - w.left, y: r.top + r.height / 2 - w.top };
+                }
+              }}
+              avatarRef={(el) => (avatarRefs.current[i] = el)}
+            />
+          );
         })}
       </div>
 
@@ -160,9 +228,9 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
           )}
           {myTurn && me && (
             <>
-              <div className="my-cards">
+              <div className="my-cards" key={`turn-${state.handNumber}`}>
                 <div className="label">你的手牌</div>
-                {me.cards && <CardRow cards={me.cards} small />}
+                {me.cards && <CardRow cards={me.cards} small dealing={dealing} />}
               </div>
               <div className="buttons">
                 {toCall > 0 && !me.allIn && (
@@ -189,7 +257,7 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
                     ) : (
                       <button className="btn raise" onClick={() => act({ type: 'raise', amount: raiseTo })} type="button">
                         加注到 {raiseTo}
-                    </button>
+                      </button>
                     )}
                     <button className="btn allin" onClick={() => act({ type: 'allin' })} type="button">
                       全下 {maxTo}
@@ -215,13 +283,13 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
                   </div>
                 </div>
               )}
-              {me.timeLeft !== null && <div className="timer">剩余 {me.timeLeft}s</div>}
+              {me.timeLeft !== null && <div className={`timer ${me.timeLeft <= 10 ? 'urgent' : ''}`}>剩余 {me.timeLeft}s</div>}
             </>
           )}
           {!myTurn && me?.inHand && (
-            <div className="my-cards idle">
+            <div className="my-cards idle" key={`idle-${state.handNumber}`}>
               <div className="label">你的手牌</div>
-              {me.cards && <CardRow cards={me.cards} small />}
+              {me.cards && <CardRow cards={me.cards} small dealing={dealing} />}
               <div className="waiting-text">
                 {state.actionSeat !== null && seats[state.actionSeat] ? `等待 ${seats[state.actionSeat]!.name} 行动…` : ''}
               </div>
@@ -261,14 +329,64 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
   );
 }
 
-function SeatView({ seat, x, y, bottom, onSit, canSit, onAddBot, canAddBot }: { seat: Seat; x: number; y: number; bottom: boolean; onSit: (s: number) => void; canSit: boolean; onAddBot: (s: number) => void; canAddBot: boolean }) {
+/* ---------- 座位 ---------- */
+
+interface SeatViewProps {
+  seat: Seat;
+  x: number;
+  y: number;
+  bottom: boolean;
+  onSit: (s: number) => void;
+  canSit: boolean;
+  onAddBot: (s: number) => void;
+  canAddBot: boolean;
+  /** 本帧是新发牌 */
+  dealing: boolean;
+  /** 本帧刚弃牌 */
+  justFolded: boolean;
+  /** 当前动画事件 id（用于驱动弃牌的一次性定时器） */
+  eventsId: number;
+  street: string;
+  betRef: (el: HTMLSpanElement | null) => void;
+  avatarRef: (el: HTMLDivElement | null) => void;
+}
+
+function SeatView({ seat, x, y, bottom, onSit, canSit, onAddBot, canAddBot, dealing, justFolded, eventsId, street, betRef, avatarRef }: SeatViewProps) {
   const cards = seat.cards ?? seat.revealedCards;
   const showHidden = seat.inHand && !seat.folded && !cards && !seat.isYou;
   const empty = !seat.playerId;
+
+  // 弃牌动画：本帧刚弃牌时，保留 380ms 的牌背让"滑走"动画播完再卸载
+  const [foldAnim, setFoldAnim] = useState(false);
+  // 用"弃牌事件 id"驱动：事件推进后 justFolded 变 false 不会触发 cleanup，定时器得以完成
+  const foldEventId = justFolded ? eventsId : 0;
+  useEffect(() => {
+    if (!foldEventId) return;
+    setFoldAnim(true);
+    const t = window.setTimeout(() => setFoldAnim(false), 380);
+    return () => window.clearTimeout(t);
+  }, [foldEventId]);
+  const showFoldCards = foldAnim && !cards;
+
+  // 摊牌亮牌：revealedCards 从 null → 有值时播放翻牌
+  const [revealKey, setRevealKey] = useState(0);
+  const hadReveal = useRef(false);
+  useEffect(() => {
+    if (seat.revealedCards && !hadReveal.current) {
+      hadReveal.current = true;
+      setRevealKey((n) => n + 1);
+    }
+    if (!seat.revealedCards) hadReveal.current = false;
+  }, [seat.revealedCards]);
+
+  // 只显示当前街的动作标签（引擎保留上一街文本）
+  const actionLabel = seat.lastAction && seat.lastActionStreet === street ? seat.lastAction : null;
+
   return (
     <div
-      className={`seat ${bottom ? 'lower' : 'upper'} ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''}`}
+      className={`seat ${bottom ? 'lower' : 'upper'} ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''} ${seat.wonAmount ? 'winner' : ''}`}
       style={{ left: `${x}%`, top: `${y}%` }}
+      key={seat.index}
     >
       {empty ? (
         <>
@@ -286,7 +404,7 @@ function SeatView({ seat, x, y, bottom, onSit, canSit, onAddBot, canAddBot }: { 
       ) : (
         <>
           {seat.isDealer && <div className="dealer-btn">D</div>}
-          <div className="seat-avatar">
+          <div className="seat-avatar" ref={avatarRef}>
             <span>{seat.avatar}</span>
             {seat.isSb && <i className="blind-tag">SB</i>}
             {seat.isBb && <i className="blind-tag">BB</i>}
@@ -298,16 +416,30 @@ function SeatView({ seat, x, y, bottom, onSit, canSit, onAddBot, canAddBot }: { 
           </div>
           <div className="seat-stack">
             {seat.stack}
-            {seat.streetBet > 0 && <span className="bet">下注 {seat.streetBet}</span>}
+            {seat.streetBet > 0 && (
+              <span className="bet" ref={betRef}>
+                下注 {seat.streetBet}
+              </span>
+            )}
           </div>
-          {(cards || showHidden) && (
-            <div className="seat-cards">
-              {cards ? <CardRow cards={cards} small /> : <div className="card-row"><div className="card small back"><div className="card-back" /></div><div className="card small back"><div className="card-back" /></div></div>}
+          {(cards || showHidden || showFoldCards) && (
+            <div className={`seat-cards ${showFoldCards ? 'folding' : ''}`}>
+              {cards ? (
+                <CardRow key={`${seat.index}-${revealKey}-${cards[0]}`} cards={cards} small reveal={revealKey > 0 && !!seat.revealedCards} dealing={dealing && !seat.revealedCards} />
+              ) : (
+                <CardRow cards={hiddenPair} small hidden dealing={dealing} />
+              )}
             </div>
           )}
-          {seat.lastAction && <div className="seat-action">{seat.lastAction}</div>}
+          {actionLabel && (
+            <div className="seat-action" key={`${seat.index}-${actionLabel}-${street}`}>
+              {actionLabel}
+            </div>
+          )}
         </>
       )}
     </div>
   );
 }
+
+const hiddenPair: [Card, Card] = ['As', 'As'];
