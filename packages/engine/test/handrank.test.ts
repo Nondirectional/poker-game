@@ -124,3 +124,39 @@ describe('fast evaluator agrees with reference', () => {
     }
   });
 });
+
+import { estimateEquity, preflopStrength, handLabel } from '../src/equity';
+import { createRng } from '../src/rng';
+
+describe('equity', () => {
+  it('AA vs 1 is ~85%, vs 4 is ~60%', () => {
+    const aa1 = estimateEquity(['Ah', 'Ad'], [], 1, { iterations: 1500, rng: createRng(1) });
+    const aa4 = estimateEquity(['Ah', 'Ad'], [], 4, { iterations: 1500, rng: createRng(2) });
+    expect(aa1).toBeGreaterThan(0.78);
+    expect(aa1).toBeLessThan(0.90);
+    expect(aa4).toBeGreaterThan(0.52);
+    expect(aa4).toBeLessThan(0.68);
+  });
+  it('72o is trash', () => {
+    const v = estimateEquity(['7h', '2d'], [], 1, { iterations: 1500, rng: createRng(3) });
+    expect(v).toBeLessThan(0.40);
+  });
+  it('set on flop is strong', () => {
+    const v = estimateEquity(['9h', '9d'], ['9c', 'Ks', '2h'], 2, { iterations: 1500, rng: createRng(4) });
+    expect(v).toBeGreaterThan(0.85);
+  });
+  it('nut flush draw + 2 overcards vs 1', () => {
+    const v = estimateEquity(['Ah', 'Kh'], ['Jh', '7h', '2c'], 1, { iterations: 1500, rng: createRng(5) });
+    expect(v).toBeGreaterThan(0.65);
+    expect(v).toBeLessThan(0.80);
+  });
+  it('labels', () => {
+    expect(handLabel('As', 'Ks')).toBe('AKs');
+    expect(handLabel('Td', '9c')).toBe('T9o');
+    expect(handLabel('2h', '2d')).toBe('22');
+  });
+  it('preflopStrength ordering', () => {
+    expect(preflopStrength('Ah', 'Ad')).toBeGreaterThan(preflopStrength('Kh', 'Qd'));
+    expect(preflopStrength('Kh', 'Qd')).toBeGreaterThan(preflopStrength('7h', '2d'));
+  });
+});
