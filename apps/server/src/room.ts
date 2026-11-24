@@ -157,9 +157,57 @@ export class Room {
   }
 
   /** 生成面向 viewerId 的个性化 GameState（其他人的手牌隐藏） */
+  /** 尚未开过牌时，用房间里的座位信息构造一个"空闲态"视图，让前端能渲染牌桌和座位 */
+  private idleState(viewerId: string | null): GameState {
+    const seats: Seat[] = [];
+    for (let i = 0; i < config.maxSeats; i++) {
+      const o = this.occupants[i];
+      seats.push({
+        index: i,
+        playerId: o?.player.id ?? null,
+        name: o?.player.name ?? null,
+        isBot: o?.player.isBot ?? false,
+        isHuman: o ? !o.player.isBot : false,
+        isYou: !!o && o.player.id === viewerId,
+        avatar: o?.player.avatar ?? null,
+        stack: o?.player.stack ?? 0,
+        committed: 0,
+        streetBet: 0,
+        folded: false,
+        allIn: false,
+        inHand: false,
+        cards: null,
+        revealedCards: null,
+        lastAction: null,
+        isDealer: false,
+        isSb: false,
+        isBb: false,
+        wonAmount: 0,
+        isTurn: false,
+        timeLeft: null,
+      });
+    }
+    return {
+      handNumber: 0,
+      street: 'preflop',
+      board: [],
+      dealerIndex: -1,
+      sbIndex: null,
+      bbIndex: null,
+      blinds: { sb: this.sb, bb: this.bb },
+      currentBet: 0,
+      minRaise: this.bb,
+      actionSeat: null,
+      pots: { total: 0, main: 0, side: [] },
+      seats,
+      lastAction: null,
+      showdown: null,
+    };
+  }
+
   gameState(viewerId: string | null): GameState | null {
     const h = this.hand;
-    if (!h) return null;
+    if (!h) return this.idleState(viewerId);
     const live = !h.isComplete;
     const seats: Seat[] = [];
     for (let i = 0; i < config.maxSeats; i++) {
@@ -340,10 +388,14 @@ export class Room {
     if (this.occupants[seat]) throw new Error('座位已有人');
     const id = 'bot_' + randomCode(8);
     const names = BOT_NAMES[style];
+    const usedNames = new Set(this.players().map((o) => o.name));
+    const usedAvatars = new Set(this.players().map((o) => o.avatar));
+    const freeNames = names.filter((n) => !usedNames.has(n));
+    const freeAvatars = BOT_AVATARS.filter((a) => !usedAvatars.has(a));
     const p: RoomPlayer = {
       id,
-      name: names[Math.floor(Math.random() * names.length)]!,
-      avatar: BOT_AVATARS[Math.floor(Math.random() * BOT_AVATARS.length)]!,
+      name: (freeNames.length ? freeNames : names)[Math.floor(Math.random() * (freeNames.length || names.length))]!,
+      avatar: (freeAvatars.length ? freeAvatars : BOT_AVATARS)[Math.floor(Math.random() * (freeAvatars.length || BOT_AVATARS.length))]!,
       seat,
       stack: config.startingStack,
       connected: true,
@@ -451,6 +503,7 @@ export class Room {
 
   private broadcastRoom(): void {
     this.broadcast({ type: 'room_state', room: this.roomState() });
+    if (!this.hand) this.pushState();
   }
 
   /** 当前该谁行动；若是机器人则调度其决策 */

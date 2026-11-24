@@ -110,9 +110,16 @@ export default function App() {
           onRebuy={() => net.send({ type: 'rebuy' })}
           onOpenRoom={() => net.send({ type: 'stand_up' })}
           onSit={(seat) => net.send({ type: 'sit', seat })}
+          onAddBot={(seat) => net.send({ type: 'add_bot', seat, style: 'tag', difficulty: 'normal' })}
+          onAddBotStyle={(style, difficulty) => {
+            const taken = new Set(state.seats.filter((s) => s.playerId).map((s) => s.index));
+            const free = state.seats.map((s) => s.index).find((i) => !taken.has(i));
+            if (free !== undefined) net.send({ type: 'add_bot', seat: free, style, difficulty });
+          }}
+          canAddBot={room?.hostId === net.playerId && !state.showdown}
         />
       )}
-      {screen === 'table' && !state && <div className="center-msg">等待发牌…</div>}
+      {screen === 'table' && !state && room && <div className="center-msg">正在连接牌桌…</div>}
       {error && screen === 'table' && <div className="toast">{error}</div>}
       {status === 'offline' && screen === 'table' && <div className="toast warn">连接已断开，正在重连…</div>}
     </>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { GameState, PlayerMove, Seat } from '@poker/protocol';
+import { BOT_STYLE_LABEL, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
 
 interface Props {
@@ -13,12 +14,15 @@ interface Props {
   onRebuy: () => void;
   onOpenRoom: () => void;
   onSit: (seat: number) => void;
+  onAddBot: (seat: number) => void;
+  onAddBotStyle: (style: BotStyle, difficulty: BotDifficulty) => void;
+  canAddBot: boolean;
 }
 
 /** 9 个座位沿椭圆分布（角度从顶部顺时针） */
 const ANGLES = [-90, -50, -10, 30, 70, 110, 150, 190, 230];
 
-export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit }: Props) {
+export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot }: Props) {
   const me = state.seats.find((s) => s.isYou);
   const myTurn = !!me?.isTurn;
   const toCall = me ? Math.max(0, state.currentBet - me.streetBet) : 0;
@@ -95,11 +99,13 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
         {seats.map((s, i) => {
           const angle = (ANGLES[i] ?? 0) * (Math.PI / 180);
           // 椭圆参数：半径按百分比
-          const rx = 42;
-          const ry = 40;
+          const rx = 46;
+          const ry = 45;
           const x = 50 + rx * Math.cos(angle);
-          const y = 50 + ry * Math.sin(angle);
-          return <SeatView key={i} seat={s} x={x} y={y} onSit={onSit} canSit={!me?.inHand} />;
+          // 顶部座位向下收一点，避免被顶栏遮住；底部座位略向上收
+          const sy = Math.sin(angle);
+          const y = 50 + ry * (sy < 0 ? sy * 0.9 : sy * 0.94) + 1.5;
+          return <SeatView key={i} seat={s} x={x} y={y} onSit={onSit} canSit={!me?.inHand} onAddBot={onAddBot} canAddBot={canAddBot && state.handNumber === 0} />;
         })}
       </div>
 
@@ -223,6 +229,18 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
         <div className="modal-back" onClick={() => setShowRoom(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>牌局记录</h3>
+            {canAddBot && state.handNumber === 0 && (
+              <div className="modal-bots">
+                <div className="dim">添加机器人：</div>
+                <div className="quick">
+                  {(['tag', 'lag', 'calling-station', 'maniac'] as const).map((st) => (
+                    <button key={st} className="mini" onClick={() => onAddBotStyle(st, 'normal')} type="button">
+                      {BOT_STYLE_LABEL[st]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="log-list">
               {log.slice(-30).map((l, i) => (
                 <div key={i}>{l}</div>
@@ -238,18 +256,25 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
   );
 }
 
-function SeatView({ seat, x, y, onSit, canSit }: { seat: Seat; x: number; y: number; onSit: (s: number) => void; canSit: boolean }) {
+function SeatView({ seat, x, y, onSit, canSit, onAddBot, canAddBot }: { seat: Seat; x: number; y: number; onSit: (s: number) => void; canSit: boolean; onAddBot: (s: number) => void; canAddBot: boolean }) {
   const cards = seat.cards ?? seat.revealedCards;
   const showHidden = seat.inHand && !seat.folded && !cards && !seat.isYou;
   const empty = !seat.playerId;
   return (
     <div className={`seat ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''}`} style={{ left: `${x}%`, top: `${y}%` }}>
       {empty ? (
-        canSit && (
-          <button className="sit-btn" onClick={() => onSit(seat.index)} type="button">
-            入座
-          </button>
-        )
+        <>
+          {canSit && (
+            <button className="sit-btn" onClick={() => onSit(seat.index)} type="button">
+              入座
+            </button>
+          )}
+          {canAddBot && (
+            <button className="sit-btn" onClick={() => onAddBot(seat.index)} type="button">
+              + 机器人
+            </button>
+          )}
+        </>
       ) : (
         <>
           {seat.isDealer && <div className="dealer-btn">D</div>}

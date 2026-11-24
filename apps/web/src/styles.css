@@ -379,7 +379,7 @@ input.num {
 }
 .table-felt {
   position: absolute;
-  inset: 4% 6%;
+  inset: 7% 9%;
   border-radius: 50% / 50%;
   background: radial-gradient(ellipse at center, var(--felt) 0%, var(--felt-dark) 80%);
   box-shadow:
@@ -443,7 +443,7 @@ input.num {
   position: absolute;
   width: 150px;
   margin-left: -75px;
-  margin-top: -40px;
+  margin-top: -44px;
   text-align: center;
   transform: scale(0.95);
 }
@@ -751,6 +751,17 @@ input.num {
 }
 
 /* ---------- Misc ---------- */
+.modal-bots {
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.sit-btn + .sit-btn {
+  display: block;
+  margin: 4px auto 0;
+}
 .modal-back {
   position: fixed;
   inset: 0;

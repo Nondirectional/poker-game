@@ -85,6 +85,8 @@ export class Hand {
   minRaise: number;
   actionSeat: number | null = null;
   pots: Pot[] = [];
+  /** 手牌结束后保留的最终底池总额，供 UI 在摊牌画面展示 */
+  private finalPot = 0;
   events: HandEvent[] = [];
   showdown: Showdown | null = null;
   complete = false;
@@ -422,9 +424,17 @@ export class Hand {
     this.pots = merged;
   }
 
+  /**
+   * 显示用的底池视图：total 为底池总额；只有在有玩家 all-in 时才区分主池/边池，
+   * 否则（例如盲注 10/20 这种"层"差异）一律视为主池，避免 UI 把盲注误显示成边池。
+   */
   potView(): PotView {
+    if (this.complete && this.pots.length === 0) return { total: this.finalPot, main: this.finalPot, side: [] };
     const total = this.pots.reduce((s, p) => s + p.amount, 0);
-    return { total, main: this.pots[0]?.amount ?? 0, side: this.pots.slice(1).map((p) => p.amount) };
+    const anyAllIn = this.players.some((p) => p.allIn && !p.folded);
+    if (!anyAllIn) return { total, main: total, side: [] };
+    const main = this.pots[0]?.amount ?? 0;
+    return { total, main, side: this.pots.slice(1).map((p) => p.amount) };
   }
 
   /** 推进：下注轮结束则进入下一街或摊牌 */
@@ -530,6 +540,7 @@ export class Hand {
     this.pots = [];
     this.street = 'showdown';
     this.actionSeat = null;
+    this.finalPot = total;
     this.showdown = {
       entries: this.players.map((p) => ({
         playerId: p.id, seat: p.seat, name: p.name, isBot: p.isBot, cards: null, detail: null,
@@ -590,6 +601,7 @@ export class Hand {
       winnerId: null,
       pots: this.pots.map((p) => ({ amount: p.amount, eligible: [...p.eligible] })),
     };
+    this.finalPot = this.pots.reduce((a, p) => a + p.amount, 0);
     this.pots = [];
     this.complete = true;
     const winners = this.showdown.entries.filter((e) => e.won > 0).map((e) => `${e.name}(${e.won})`).join('、');

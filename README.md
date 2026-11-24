@@ -1,29 +1,84 @@
-# 德州扑克（联机 + AI 对战）
+# 德州扑克（局域网联机 + 大模型 AI 对战）
 
-局域网房间码联机 + 大模型机器人对战的无限制德州扑克。单仓库（pnpm workspace），全 TypeScript。
+无限制德州扑克，2–9 人。朋友在同一局域网内用 **6 位房间码** 联机；单人玩时添加**大模型驱动的机器人**对战——4 种性格 × 3 档难度。单仓库（pnpm workspace），全 TypeScript。
 
 ## 结构
 
-- `packages/engine` — 纯规则引擎（零依赖、无 IO）：发牌、下注轮、边池、牌型评估、牌力快速评估（Monte Carlo）
-- `packages/protocol` — 客户端/服务端共享的协议类型
-- `apps/server` — Node 服务：HTTP 静态托管 + WebSocket 房间 + SQLite + LLM 机器人
-- `apps/web` — React + Vite 前端（PokerStars 专业风）
+| 目录 | 作用 |
+|---|---|
+| `packages/engine` | 纯规则引擎（零依赖、无 IO）：发牌、下注轮、边池、牌型评估、Monte Carlo 胜率估算 |
+| `packages/protocol` | 客户端/服务端共享的协议类型 |
+| `apps/server` | Node 服务：HTTP 静态托管 + WebSocket 房间（同端口）+ SQLite 战绩 + LLM 机器人 |
+| `apps/web` | React + Vite 前端（PokerStars 专业风） |
 
 ## 启动
 
 ```bash
 pnpm install
-cp .env.example .env      # 填入 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL
-pnpm dev                  # 打开 http://localhost:8787
+cp .env.example .env     # 按需修改；LLM 三项必填才会启用大模型机器人
+pnpm dev                 # 开发模式（tsx watch），打开 http://localhost:8788
+# 或
+pnpm build && pnpm start # 生产模式：先构建前端，再由服务端静态托管
 ```
 
-朋友加入：同一局域网内访问 `http://<你的局域网IP>:8787`，输入 6 位房间码。
+启动后终端会打印所有可用的局域网地址，例如：
+
+```
+本机:   http://localhost:8788
+局域网: http://192.168.31.61:8788
+LLM:    remote-magpie/auto/glm-5.3-flash ✓
+```
+
+- **单人玩**：创建房间 → 入座 → 点空位上的「+ 机器人」（或「房间信息」里一键添加）→ 有机器人入座后自动开局。
+- **朋友联机**：朋友浏览器打开 `http://<你的局域网IP>:8788`，选「输入房间码」加入，各自入座即可。断线后刷新页面会自动恢复座位。
+
+### `.env` 说明
+
+| 变量 | 说明 |
+|---|---|
+| `PORT` | 服务端口（默认 8787；仓库里的 `.env` 用 8788 因为 8787 被占用） |
+| `LLM_BASE_URL` | OpenAI 兼容接口地址（如 `http://127.0.0.1:3425/v1`） |
+| `LLM_API_KEY` | 密钥；留空或 `replace-me` 则机器人全部走规则引擎 |
+| `LLM_MODEL` | 模型名 |
+| `LLM_TIMEOUT_MS` / `LLM_MAX_TOKENS` / `LLM_MAX_PARALLEL` | 超时、最大输出 token（推理模型建议 ≥1500）、最大并发请求数 |
+
+> API Key 只在服务端使用，浏览器永远接触不到。
+
+## 机器人
+
+| 性格 | 风格 |
+|---|---|
+| 稳健紧凶（TAG） | 入局严、加注多， bluff 少 |
+| 灵活松凶（LAG） | 入局宽、频繁施压，爱诈唬 |
+| 跟注站 | 几乎什么都跟，很少加注 |
+| 疯子（Maniac） | 超宽范围、大注、高频全下 |
+
+| 难度 | 决策方式 |
+|---|---|
+| 简单 | 纯规则引擎（Monte Carlo 胜率 + 大噪声），容易乱来 |
+| 一般 | 50% 大模型 / 50% 规则引擎 |
+| 困难 | 每次都由大模型决策（失败自动回退规则引擎），会看位置、底池赔率和对手风格，还会说话 |
+
+规则引擎以 Monte Carlo 胜率为核心，按性格阈值决定入局/加注/诈唬；大模型会收到手牌、公共牌、位置、底池、跟注额、筹码、对手性格标签和历史动作，只输出 JSON 动作。
+
+## 玩法
+
+- 盲注默认 10/20，房主可在房间面板修改；起始筹码 2000，输光可「重新买入」。
+- 每手 60 秒行动时间，超时自动过牌/跟注。
+- 摊牌后停留 6 秒自动开始下一手；所有手牌记录写入 `apps/server/data/poker.db`（含随机种子，可复现）。
 
 ## 脚本
 
 | 命令 | 作用 |
 |---|---|
-| `pnpm dev` | 启动服务端（开发模式，tsx watch） |
-| `pnpm build` | 构建前端 + 服务端 |
-| `pnpm test` | 运行全部测试 |
+| `pnpm dev` | 启动服务端（开发模式） |
+| `pnpm build` | 构建前端 + 服务端类型检查 |
+| `pnpm start` | 启动服务端（生产模式） |
+| `pnpm test` | 运行引擎测试（牌型、边池、筹码守恒 fuzz、胜率估算） |
 | `pnpm typecheck` | 全仓库类型检查 |
+
+## 技术要点
+
+- **权威服务端**：所有牌局逻辑在服务端执行，客户端只收到针对自己视角裁剪过的 `GameState`（只有自己能看到手牌）。
+- **边池**：按每人总投入分层，弃牌者的钱归入最近有资格者的层，相邻同资格集合自动合并；平分余数给距小盲最近的玩家。
+- **LLM 机器人**：并发受 `LLM_MAX_PARALLEL` 限制，超时/格式错误/非法动作自动回退到规则引擎，不会卡住牌局。
