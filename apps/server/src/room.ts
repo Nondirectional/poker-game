@@ -400,7 +400,7 @@ export class Room {
   // 手牌流程
   // ---------------------------------------------------------------------
 
-  private maybeAutoStart(): void {
+  private maybeAutoStart(delayMs = 1500): void {
     if (this.inProgress || this.autoStartTimer) return;
     const alive = this.alive();
     const hasHuman = alive.some((o) => !o.player.isBot && o.send !== null);
@@ -409,7 +409,7 @@ export class Room {
       this.autoStartTimer = setTimeout(() => {
         this.autoStartTimer = null;
         if (!this.inProgress) this.beginHand();
-      }, 1500);
+      }, delayMs);
     }
   }
 
@@ -636,7 +636,8 @@ export class Room {
     });
     this.pushState();
     this.broadcastRoom();
-    this.maybeAutoStart();
+    // 摊牌后多停留几秒让玩家看清结果，再自动开始下一手
+    this.maybeAutoStart(h.showdown ? 6000 : 2500);
   }
 
   maybeCleanup(): void {
