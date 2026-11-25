@@ -76,7 +76,6 @@ export interface DecisionContext {
 
 export interface Decision {
   move: PlayerMove;
-  say: string | null;
   source: 'llm' | 'rule';
   equity: number;
   reasoning: string | null;
@@ -181,7 +180,7 @@ function mk(kind: 'fold' | 'check' | 'call' | 'bet' | 'raise', amount: number, e
   else if (kind === 'call') move = { type: 'call' };
   else if (kind === 'bet') move = { type: 'bet', amount };
   else move = { type: 'raise', amount };
-  return { move, say: null, source: 'rule', equity: eq, reasoning: null };
+  return { move, source: 'rule', equity: eq, reasoning: null };
 }
 
 /** 下注/加注目标额（本街总额），非法或超出软上限时收敛 */
@@ -413,67 +412,6 @@ export function ruleDecision(ctx: DecisionContext, style: BotStyle, difficulty: 
 }
 
 // ---------------------------------------------------------------------------
-// 牌桌发言
-// ---------------------------------------------------------------------------
-type TalkKey = 'win' | 'lose' | 'raise' | 'fold' | 'call' | 'bluff' | 'allin';
-
-const TALK: Record<BotStyle, Record<TalkKey, string[]>> = {
-  tag: {
-    win: ['打得不错。', '正常发挥。', '牌就是这样。'],
-    lose: ['下次再来。', '你更好。', '哼。'],
-    raise: ['加注。', '该我了。', '压力给你。'],
-    fold: ['不跟。', '这手不划算。', '弃。'],
-    call: ['跟注看看。', '跟。'],
-    bluff: ['你就当我有牌吧。', '赌一把。'],
-    allin: ['全下，你决定。', '全下。'],
-  },
-  lag: {
-    win: ['嘿嘿，读你一脸。', '运气加技术。', '收工。'],
-    lose: ['好吧，你赢了这手。', '我的读牌失误了。', '可恶。'],
-    raise: ['再加一点。', '加注，跟不跟？', '来点刺激的。'],
-    fold: ['这手让你。', '换个机会。'],
-    call: ['跟一手看看。', '看看你葫芦里卖什么药。'],
-    bluff: ['我就赌你没有。', '大胆一点。'],
-    allin: ['全下！敢跟吗？', '梭哈！'],
-  },
-  maniac: {
-    win: ['哈哈哈！', '谁敢跟我？', '这就是气势！'],
-    lose: ['不可能！', '再来！', '运气差而已。'],
-    raise: ['加！加！加！', '全部都加！', '怕了吧？'],
-    fold: ['切。', '没意思。'],
-    call: ['跟！', '跟你玩玩。'],
-    bluff: ['我有大牌，信不信？', '你敢跟吗？'],
-    allin: ['全下！不怕死就来！', '梭哈梭哈梭哈！'],
-  },
-  'calling-station': {
-    win: ['啊，我赢了？', '原来这手不错。'],
-    lose: ['哦。', '这样啊。'],
-    raise: ['我加一点。', '这手好像不错。'],
-    fold: ['那算了。', '我不玩了这手。'],
-    call: ['跟。', '跟一下。', '再跟一手。'],
-    bluff: ['呃……下注？', '我也有牌的……'],
-    allin: ['全……全下？', '那我就全下吧。'],
-  },
-};
-
-function pick<T>(arr: T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)]!;
-}
-
-/** 根据动作类型挑一句牌桌发言；约 55% 概率说话 */
-export function randomTableTalk(style: BotStyle, move: PlayerMove): string | null {
-  if (Math.random() > 0.55) return null;
-  const t = TALK[style];
-  let key: TalkKey;
-  if (move.type === 'raise' || move.type === 'bet') key = Math.random() < 0.25 ? 'bluff' : 'raise';
-  else if (move.type === 'allin') key = 'allin';
-  else if (move.type === 'call') key = 'call';
-  else if (move.type === 'fold') key = 'fold';
-  else return null;
-  return pick(t[key]);
-}
-
-// ---------------------------------------------------------------------------
 // 决策入口
 // ---------------------------------------------------------------------------
 export interface BotPersona {
@@ -499,9 +437,8 @@ export async function decide(ctx: DecisionContext, persona: BotPersona): Promise
   let decision: Decision | null = null;
   if (shouldUseLlm(persona.difficulty) && hasChoice(ctx)) {
     const r = await llmDecision(ctx, persona.style, persona.difficulty, equity, prior);
-    if (r) decision = { move: r.move, say: r.say, reasoning: r.reasoning, source: 'llm', equity };
+    if (r) decision = { move: r.move, reasoning: r.reasoning, source: 'llm', equity };
   }
   if (!decision) decision = prior;
-  if (!decision.say) decision.say = randomTableTalk(persona.style, decision.move);
   return { decision, thinkMs: Date.now() - t0 };
 }

@@ -25,7 +25,9 @@ describe('Room.rebuy 补码', () => {
     room.rebuy('me');
     expect(room.players().find((p) => p.id === 'me')!.stack).toBe(2000);
     const chat = msgs.find((m) => (m as { type: string }).type === 'chat');
-    expect((chat as { text: string }).text).toContain('重新买入 2000');
+    expect(chat).toBeUndefined(); // 聊天框只留真人发言
+    const note = msgs.find((m) => (m as { type: string }).type === 'action_log' && (m as { text?: string }).text?.includes('重新买入'));
+    expect((note as { text: string }).text).toContain('重新买入 2000');
   });
 
   it('自定义金额：低于最小值拒绝', () => {

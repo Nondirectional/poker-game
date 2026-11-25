@@ -28,7 +28,6 @@ const STREET_NOTE: Record<string, string> = { preflop: '翻牌前', flop: '翻�
 
 export interface LlmResult {
   move: PlayerMove;
-  say: string | null;
   reasoning: string | null;
   latencyMs: number;
 }
@@ -106,11 +105,10 @@ export function buildPrompt(
     '你在玩无限注德州扑克（6 人以上桌）。',
     thinkHint,
     '最后只输出一个 JSON 对象，不要输出其他文字：',
-    '{"action":"fold|check|call|bet|raise|allin","amount":<number>,"say":"<不超过12字的中文牌桌发言，可为空>","reason":"<不超过30字的中文理由>"}',
+    '{"action":"fold|check|call|bet|raise|allin","amount":<number>,"reason":"<不超过30字的中文理由>"}',
     '规则：amount 仅在 bet/raise 时填写，表示"本街下注总额"，必须在合法范围内；面对下注且未匹配时不能 check；无需跟注时不要 fold。',
     '尺度建议：价值下注用底池的 55%~80%；诈唬用 50%~75%；牌面很湿或对手爱跟注时可更大；不要总是用同一个尺度。',
-    '发言规则：say 是说给桌上其他人听的牌桌闲聊（例如"跟注看看""这手让你"），',
-    '绝对不能透露或暗示你的手牌：不要说出任何点数、花色、牌型（如 A、K、黑桃、一对、同花、AK、AA 等），也不要提胜率数字。',
+    '不要输出任何给对手看的说话内容，只输出动作与理由。',
   ].join('\n');
 
   const potOdds = ctx.potOdds;
@@ -148,55 +146,7 @@ function describeMove(m: PlayerMove): string {
   }
 }
 
-const SUIT_WORDS = ['黑桃', '红桃', '红心', '方块', '梅花', '草花', '♠', '♥', '♦', '♣', 'spade', 'heart', 'diamond', 'club'];
-const RANK_WORDS: Record<string, string[]> = {
-  A: ['A', 'ace', '尖', '幺'],
-  K: ['K', 'king', '老K'],
-  Q: ['Q', 'queen', '皇后', '圈'],
-  J: ['J', 'jack', '钩'],
-  T: ['T', '10', '十'],
-  '9': ['9', '九'],
-  '8': ['8', '八'],
-  '7': ['7', '七'],
-  '6': ['6', '六'],
-  '5': ['5', '五'],
-  '4': ['4', '四'],
-  '3': ['3', '三'],
-  '2': ['2', '二'],
-};
-const HAND_WORDS = ['一对', '两对', '三条', '顺子', '同花', '葫芦', '四条', '同花顺', '高牌', '口袋', '对子', 'pair', 'flush', 'straight', 'set', 'overpair', '顶对', '超对', '听牌', '两高', '高张', '大牌', '强牌', '好牌', 'nuts'];
-
-/**
- * 牌桌发言过滤：摊牌前不能出现任何可能暴露手牌的内容。
- * 返回 null 表示这句话不该发出去。
- */
-export function sanitizeSay(text: string | null | undefined, hole: readonly string[], revealed: boolean): string | null {
-  if (!text) return null;
-  const t = text.trim().slice(0, 40);
-  if (!t) return null;
-  if (revealed) return t;
-  const lower = t.toLowerCase();
-  // 任何花色词 / 牌型词：直接丢弃
-  if (SUIT_WORDS.some((w) => lower.includes(w.toLowerCase()))) return null;
-  // "As" / "Kd" / "Th" 这类点数+花色字母的牌面写法
-  if (/(^|[^a-z0-9])[akqjt2-9][shdc]([^a-z0-9]|$)/.test(lower)) return null;
-  if (HAND_WORDS.some((w) => lower.includes(w.toLowerCase()))) return null;
-  // 自己手牌的点数（如拿着 AK 时说 "AK" / "A" / "K 高"）：丢弃
-  const ranks = hole.map((c) => c[0]!.toUpperCase());
-  for (const r of ranks) {
-    for (const w of RANK_WORDS[r] ?? []) {
-      const re = new RegExp(`(^|[^a-z0-9])${w}([^a-z0-9]|$)`, 'i');
-      if (re.test(t)) return null;
-    }
-  }
-  // 任意两张牌的简称（AK / KQ / JJ ...）：丢弃
-  if (/(^|[^a-z])([AKQJT2-9])([AKQJT2-9])(s|o)?([^a-z0-9]|$)/i.test(t)) return null;
-  // 胜率/百分比数字
-  if (/\d{2,3}\s*%|胜率|概率/.test(t)) return null;
-  return t;
-}
-
-export function parseLlmJson(text: string): { action?: string; amount?: number; say?: string; reason?: string } | null {
+export function parseLlmJson(text: string): { action?: string; amount?: number; reason?: string } | null {
   let t = text.trim();
   const fence = /```(?:json)?\s*([\s\S]*?)```/.exec(t);
   if (fence) t = fence[1]!.trim();
@@ -366,11 +316,9 @@ export async function llmDecision(
     console.warn('[llm] 不合法动作，回退规则:', JSON.stringify(parsed));
     return null;
   }
-  const say = typeof parsed.say === 'string' ? parsed.say.trim().slice(0, 24) : null;
   const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 60) : null;
   return {
     move,
-    say: say || null,
     reasoning: reason ?? out.reasoning?.slice(-200) ?? null,
     latencyMs: Date.now() - t0,
   };

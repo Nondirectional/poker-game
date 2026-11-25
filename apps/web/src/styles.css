@@ -1672,3 +1672,100 @@ button.mini.on {
   padding: 36px 0;
 }
 
+
+/* ---------- 座位发言气泡 ---------- */
+/* 头像上方弹出（靠近桌面上沿的座位改为下方），半透明毛玻璃，不遮挡手牌 */
+.seat-bubble {
+  position: absolute;
+  left: 50%;
+  z-index: 6;
+  max-width: 210px;
+  width: max-content;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(16, 24, 36, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  color: #f2f6fd;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: bubble-pop 0.18s ease-out;
+}
+.seat-bubble.above {
+  bottom: calc(100% + 8px);
+}
+/* 尾巴对准头像：左半圈座位头像在左，气泡左对齐向内展开；右半圈反排，头像在右 */
+.seat.side.left .seat-bubble {
+  left: 4px;
+  transform: none;
+  animation-name: bubble-pop-side;
+}
+.seat.side.right .seat-bubble {
+  left: auto;
+  right: 4px;
+  transform: none;
+  animation-name: bubble-pop-side;
+}
+.seat.side.left .seat-bubble::after {
+  left: 24px;
+}
+.seat.side.right .seat-bubble::after {
+  left: auto;
+  right: 19px;
+}
+@keyframes bubble-pop-side {
+  from {
+    opacity: 0;
+    transform: scale(0.92) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+.seat-bubble.below {
+  top: calc(100% + 8px);
+}
+/* 小尾巴指向头像 */
+.seat-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 0;
+  height: 0;
+  margin-left: -5px;
+  border: 5px solid transparent;
+}
+.seat-bubble.above::after {
+  top: 100%;
+  border-top-color: rgba(255, 255, 255, 0.16);
+}
+.seat-bubble.below::after {
+  bottom: 100%;
+  border-bottom-color: rgba(255, 255, 255, 0.16);
+}
+@keyframes bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.92) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) scale(1) translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .seat-bubble {
+    animation: none;
+  }
+}

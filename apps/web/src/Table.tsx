@@ -10,6 +10,8 @@ import type { LeaderboardEntry } from '@poker/protocol';
 interface Props {
   state: GameState;
   chat: { fromName: string; text: string; isSystem?: boolean }[];
+  /** 座位旁发言气泡：playerId → 最近一句 */
+  bubbles: Record<string, { text: string; id: number }>;
   log: string[];
   onAct: (move: PlayerMove) => void;
   onChat: (text: string) => void;
@@ -133,7 +135,7 @@ function RebuyPanel({ me, rule, onRebuy }: { me: Seat; rule: RebuyRule | null; o
   );
 }
 
-export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule, auth, onLogout, leaderboard, leaderboardTotal }: Props) {
+export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule, auth, onLogout, leaderboard, leaderboardTotal }: Props) {
   const me = state.seats.find((s) => s.isYou);
   // "+ 机器人"只显示在推荐的空位上（与已占座位角度差最大），避免相邻座位块互相遮挡
   const botSeat = canAddBot && state.handNumber === 0 ? pickFreeSeat((i) => !!state.seats.find((s) => s.index === i)?.playerId, state.seats.length) : -1;
@@ -316,6 +318,8 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
               x={x}
               y={y}
               side={right ? 'right' : 'left'}
+              bubble={s.playerId ? bubbles[s.playerId] : undefined}
+              bubbleBelow={y < 16}
               onSit={onSit}
               canSit={!me?.inHand}
               onAddBot={onAddBot}
@@ -489,12 +493,16 @@ interface SeatViewProps {
   eventsId: number;
   /** 横向布局方向：头像靠桌边、手牌朝桌心 */
   side: 'left' | 'right';
+  /** 最近一次发言（无则 undefined） */
+  bubble?: { text: string; id: number };
+  /** 气泡朝下（座位靠近桌面上沿，上方没有空间） */
+  bubbleBelow?: boolean;
   street: string;
   betRef: (el: HTMLSpanElement | null) => void;
   avatarRef: (el: HTMLDivElement | null) => void;
 }
 
-function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealing, justFolded, eventsId, street, betRef, avatarRef }: SeatViewProps) {
+function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealing, justFolded, eventsId, bubble, bubbleBelow, street, betRef, avatarRef }: SeatViewProps) {
   const cards = seat.cards ?? seat.revealedCards;
   const showHidden = seat.inHand && !seat.folded && !cards && !seat.isYou;
   const empty = !seat.playerId;
@@ -531,6 +539,12 @@ function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealin
       style={{ left: `${x}%`, top: `${y}%` }}
       key={seat.index}
     >
+      {!empty && bubble && (
+        // key=bubble.id：同一玩家再次发言时重挂载，入场动画重播
+        <div key={bubble.id} className={`seat-bubble ${bubbleBelow ? 'below' : 'above'}`} role="status">
+          {bubble.text}
+        </div>
+      )}
       {empty ? (
         <>
           {canSit && (
@@ -701,10 +715,10 @@ function ChatBox({ chat, onChat }: { chat: ChatMsg[]; onChat: (text: string) => 
       >
         {chat.map((c, i) => (
           <div key={i} className="chat-line">
-            <b>{c.fromName}</b> {c.text}
+            {c.isSystem ? <span className="dim">{c.text}</span> : <><b>{c.fromName}</b> {c.text}</>}
           </div>
         ))}
-        {chat.length === 0 && <div className="chat-line dim">牌桌聊天…</div>}
+        {chat.length === 0 && <div className="chat-line dim">还没有人说话，AI 不会发言</div>}
       </div>
       {unread > 0 && (
         <button type="button" className="chat-new" onClick={() => { stickRef.current = true; setUnread(0); scrollToBottom(true); }}>
@@ -712,7 +726,7 @@ function ChatBox({ chat, onChat }: { chat: ChatMsg[]; onChat: (text: string) => 
         </button>
       )}
       <form className="chat-form" onSubmit={submit}>
-        <input value={text} onChange={(e) => setText(e.target.value)} maxLength={120} placeholder="说点什么…" />
+        <input value={text} onChange={(e) => setText(e.target.value)} maxLength={120} placeholder="和真人聊天…" />
         <button type="submit" className="mini">
           发送
         </button>

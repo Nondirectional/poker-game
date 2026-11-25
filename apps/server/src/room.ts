@@ -4,7 +4,7 @@ import { Hand, createRng, describeHand, handLabel, type HandPlayer } from '@poke
 import { config } from './config';
 import { saveHand, upsertPlayer } from './db';
 import { addBuyin, recordHandResults } from './auth';
-import { decide, randomTableTalk, textureOf, type DecisionContext, type BotPersona, type OpponentInfo } from './bot';
+import { decide, textureOf, type DecisionContext, type BotPersona, type OpponentInfo } from './bot';
 import {
   applyHand,
   describeStats,
@@ -15,7 +15,7 @@ import {
   type ObservedAction,
   type OpponentStats,
 } from './opponents';
-import { sanitizeSay, shouldUseLlm } from './llm';
+import { shouldUseLlm } from './llm';
 import { UserFacingError } from './errors';
 
 type Send = (msg: ServerMsg) => void;
@@ -497,7 +497,7 @@ export class Room {
     if (n < rule.min) throw new UserFacingError(`筹码已接近上限，至少买入 ${rule.min}`);
     o.player.stack += n;
     if (o.userId) addBuyin(o.userId, n);
-    this.broadcast({ type: 'chat', from: 'system', fromName: '', text: `${o.player.name} 重新买入 ${n}，当前 ${o.player.stack}` });
+    this.notice(`${o.player.name} 重新买入 ${n}，当前 ${o.player.stack}`);
     this.broadcastRoom();
     // hand 已结束时 hp.stack 是旧值，前端座位显示以 game_state 为准，必须重新推送
     this.pushState();
@@ -568,6 +568,11 @@ export class Room {
     if (this.inProgress) return;
     if (this.hostId && this.hostId !== playerId) throw new UserFacingError('只有房主可以开始');
     this.beginHand();
+  }
+
+  /** 系统提示（补码等）：进牌局记录，不进聊天框——聊天框只允许真人发言 */
+  private notice(text: string): void {
+    this.broadcast({ type: 'action_log', handNumber: this.handNumber, seat: -1, name: '', action: 'allin', amount: 0, text: `📣 ${text}` });
   }
 
   chat(playerId: string, text: string): void {
@@ -708,7 +713,7 @@ export class Room {
     if (!h || h.isComplete) return;
     const cur = h.current;
     if (!cur || h.seatOf(cur.id) !== seat) return;
-    this.applyMove(seat, fallbackMove(h.legalMoves(seat)), null, 'timeout');
+    this.applyMove(seat, fallbackMove(h.legalMoves(seat)), 'timeout');
   }
 
   private async runBot(seat: number, gen: number): Promise<void> {
@@ -727,9 +732,7 @@ export class Room {
     if (!cur2 || h.seatOf(cur2.id) !== seat) return;
     const legal = h.legalMoves(seat);
     const move = isLegal(decision.move, legal) ? decision.move : fallbackMove(legal);
-    // LLM 的发言必须经过过滤：摊牌前不得出现任何可能暴露手牌的内容；被过滤掉就改用固定话术
-    const safeSay = sanitizeSay(decision.say, [cur.cards[0]!, cur.cards[1]!], false) ?? randomTableTalk(persona.style, move);
-    this.applyMove(seat, move, safeSay, 'bot');
+    this.applyMove(seat, move, 'bot');
   }
 
   /** 引擎动作记录 → 带"动作时面对的下注额"的序列 */
@@ -860,10 +863,10 @@ export class Room {
     const legal = h.legalMoves(seat);
     const reason = illegalReason(move, legal);
     if (reason) throw new UserFacingError(reason);
-    this.applyMove(seat, move, null, 'human');
+    this.applyMove(seat, move, 'human');
   }
 
-  private applyMove(seat: number, move: PlayerMove, say: string | null, who: 'human' | 'bot' | 'timeout'): void {
+  private applyMove(seat: number, move: PlayerMove, who: 'human' | 'bot' | 'timeout'): void {
     const h = this.hand!;
     const p = h.playerAt(seat)!;
     const stackBefore = p.stack;
@@ -880,7 +883,6 @@ export class Room {
     this.handHistory.push(`${p.name}: ${text}`);
     this.actionLog.push({ handNumber: this.handNumber, seat, name: p.name, action: move.type, amount: paid });
     this.broadcast({ type: 'action_log', handNumber: this.handNumber, seat, name: p.name, action: move.type, amount: paid, text });
-    if (say) this.broadcast({ type: 'chat', from: p.id, fromName: p.name, text: say });
     if (h.isComplete) this.finishHand();
     else this.scheduleNext();
   }
@@ -993,7 +995,7 @@ export class Room {
       const n = target - o.player.stack;
       if (n <= 0) continue;
       o.player.stack += n;
-      this.broadcast({ type: 'chat', from: 'system', fromName: '', text: `${o.player.name} 筹码不足，自动补码 ${n}，当前 ${o.player.stack}` });
+      this.notice(`${o.player.name} 筹码不足，自动补码 ${n}，当前 ${o.player.stack}`);
     }
   }
 

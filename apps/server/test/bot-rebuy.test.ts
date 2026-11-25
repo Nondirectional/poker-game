@@ -39,15 +39,18 @@ describe('机器人自动补码', () => {
     expect(occupants[1]!.player.stack).toBe(20);
   });
 
-  it('补码通过聊天系统消息告知', () => {
+  it('补码通过牌局记录告知（不进聊天框）', () => {
     const { room, occupants } = roomWithBots();
     const got: string[] = [];
+    const chats: string[] = [];
     room.attach('me', (m) => {
-      if (m.type === 'chat') got.push(m.text);
+      if (m.type === 'action_log') got.push(m.text);
+      if (m.type === 'chat') chats.push(m.text);
     });
     occupants[1]!.player.stack = 0;
     (room as unknown as { botsRebuy: () => void }).botsRebuy();
     expect(got.some((t) => t.includes(occupants[1]!.player.name) && t.includes('自动补码'))).toBe(true);
+    expect(chats).toHaveLength(0);
   });
 
   it('真实手牌结束后触发：机器人输光 → 自动补回', () => {

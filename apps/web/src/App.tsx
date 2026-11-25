@@ -9,6 +9,8 @@ import type { LeaderboardEntry } from '@poker/protocol';
 
 type Screen = 'lobby' | 'room' | 'table';
 type ChatLine = { fromName: string; text: string; isSystem?: boolean };
+/** 座位旁的发言气泡：只显示最近几秒，key 变化时重播入场动画 */
+type Bubble = { text: string; id: number };
 
 export default function App() {
   const netRef = useRef<Net | null>(null);
@@ -18,6 +20,9 @@ export default function App() {
   const [room, setRoom] = useState<RoomState | null>(null);
   const [state, setState] = useState<GameState | null>(null);
   const [chat, setChat] = useState<ChatLine[]>([]);
+  const [bubbles, setBubbles] = useState<Record<string, Bubble>>({});
+  const bubbleSeq = useRef(0);
+  const bubbleTimers = useRef(new Map<string, number>());
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
@@ -68,9 +73,29 @@ export default function App() {
         case 'action_log':
           setLog((l) => [...l.slice(-200), msg.text]);
           break;
-        case 'chat':
-          setChat((c) => [...c.slice(-60), { fromName: msg.fromName, text: msg.text, isSystem: msg.from === 'system' }]);
+        case 'chat': {
+          const isSystem = msg.from === 'system';
+          setChat((c) => [...c.slice(-60), { fromName: msg.fromName, text: msg.text, isSystem }]);
+          // 非系统消息：在该玩家头像旁弹一个半透明气泡，6 秒后自动消失
+          if (!isSystem && msg.from) {
+            const key = msg.from;
+            const id = ++bubbleSeq.current;
+            setBubbles((b) => ({ ...b, [key]: { text: msg.text, id } }));
+            const prev = bubbleTimers.current.get(key);
+            if (prev) window.clearTimeout(prev);
+            const t = window.setTimeout(() => {
+              setBubbles((b) => {
+                if (b[key]?.id !== id) return b; // 期间又说了新的一句，交给新定时器
+                const next = { ...b };
+                delete next[key];
+                return next;
+              });
+              bubbleTimers.current.delete(key);
+            }, 6000);
+            bubbleTimers.current.set(key, t);
+          }
           break;
+        }
         case 'error':
           setError(msg.message);
           break;
@@ -221,6 +246,7 @@ export default function App() {
             net.forgetRoom();
             setRoom(null);
             setState(null);
+            setBubbles({});
           }}
         />
       )}
@@ -228,6 +254,7 @@ export default function App() {
         <Table
           state={state}
           chat={chat}
+          bubbles={bubbles}
           log={log}
           onAct={sendAct}
           onChat={sendChat}
