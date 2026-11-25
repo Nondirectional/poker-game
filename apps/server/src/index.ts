@@ -449,6 +449,19 @@ heartbeat.unref();
 server.on('close', () => clearInterval(heartbeat));
 
 const PORT = config.port;
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n  ✘ 端口 ${PORT} 已被占用。\n`
+      + `    可能是上一次的 pnpm dev / pnpm start 还在运行，先结束它再启动：\n`
+      + `      lsof -nP -iTCP:${PORT} -sTCP:LISTEN        # 查看占用进程\n`
+      + `      kill $(lsof -tnP -iTCP:${PORT} -sTCP:LISTEN)  # 结束它\n`
+      + `    或者换一个端口：PORT=8789 pnpm dev\n`);
+  } else {
+    console.error('服务器错误：', err);
+  }
+  process.exit(1);
+});
+
 server.listen(PORT, '0.0.0.0', () => {
   const llmOk = llmEnabled();
   console.log('');
