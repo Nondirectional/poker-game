@@ -33,6 +33,59 @@ interface Props {
 /** 9 个座位沿椭圆分布（角度从顶部顺时针），与服务端自动选座共用同一张表 */
 const ANGLES = SEAT_ANGLES;
 
+// 座位块（约 190×58，scale .95 后 181×55）的一半，用于把桌面从 wrap 四周内缩，保证座位不被裁切
+const FELT_HALF_W = 97;
+const FELT_HALF_H = 30;
+
+/**
+ * 跑道形（圆角矩形，两端半圆）桌面上按"等弧长"定位座位。
+ * @param phase 弧长相位（弧度）：-π/2 = 顶部中点，顺时针增长，一圈 2π
+ * @param ratio 桌面宽高比（wrap 的 w/h）；决定两端半圆的圆心位置
+ * @returns 相对桌面 wrap 的百分比坐标 (x, y) 与是否在右半边
+ *
+ * 以桌面包围盒 (0..W, 0..H) 建模，R = H/2：
+ *   顶部直边：从 (R,0) 到 (W-R,0)         长度 W-2R
+ *   右侧半圆：圆心 (W-R, R)，从 -90° 到 90°  弧长 πR
+ *   底部直边：从 (W-R,H) 到 (R,H)          长度 W-2R
+ *   左侧半圆：圆心 (R, R)，从 90° 到 270°   弧长 πR
+ * 总周长 L = 2(W-2R) + 2πR。相位从顶部中点起顺时针。
+ */
+export function seatOnRacetrack(phase: number, ratio: number): { x: number; y: number; right: boolean } {
+  const W = Math.max(ratio, 1.05);
+  const H = 1;
+  const R = H / 2;
+  const straight = W - 2 * R;
+  const L = 2 * straight + 2 * Math.PI * R;
+  // 相位归一化到 [0, 2π)，-π/2 为起点
+  let t = (phase + Math.PI / 2) % (2 * Math.PI);
+  if (t < 0) t += 2 * Math.PI;
+  let s = (t / (2 * Math.PI)) * L; // 弧长
+  // 归一化坐标（0..1）
+  let x: number;
+  let y: number;
+  if (s < straight) {
+    // 顶部直边（从左到右）
+    x = R + s;
+    y = 0;
+  } else if ((s -= straight) < Math.PI * R) {
+    // 右侧半圆：角度 -90° → 90°
+    const a = -Math.PI / 2 + s / R;
+    x = W - R + R * Math.cos(a);
+    y = R + R * Math.sin(a);
+  } else if ((s -= Math.PI * R) < straight) {
+    // 底部直边（从右到左）
+    x = W - R - s;
+    y = H;
+  } else {
+    // 左侧半圆：角度 90° → 270°
+    const a = Math.PI / 2 + (s - straight) / R;
+    x = R + R * Math.cos(a);
+    y = R + R * Math.sin(a);
+  }
+  // 转为百分比；y 按 H=1 缩放，x 按 W 缩放
+  return { x: (x / W) * 100, y: y * 100, right: x >= W / 2 };
+}
+
 /**
  * 补码面板：筹码输光后显示。
  * - 快捷金额：默认买入、½、2×
@@ -97,6 +150,29 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
 
   const seats = state.seats;
   const seatedCount = seats.filter((s) => s.inHand || (s.playerId && !s.folded)).length;
+  // 桌面 wrap 的像素尺寸（座位沿跑道形周长分布需要知道两端半圆的位置，并且要把座位块整体约束在桌面区域内）
+  const [wrapSize, setWrapSize] = useState({ w: 1100, h: 520 });
+  const tableWrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = tableWrapRef.current;
+    if (!el) return;
+    const update = () => setWrapSize({ w: el.clientWidth, h: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // 桌面（跑道形）几何：由 JS 统一计算，保证座位块（以锚点为中心）永远不会越出 wrap。
+  // 桌面宽 ≤ wrap 宽 − 两个半块宽，高 ≤ wrap 高 − 两个半块高；同时限制宽高比，避免矮屏下桌子被压得过于扁平。
+  const felt = useMemo(() => {
+    const availW = Math.max(120, wrapSize.w - FELT_HALF_W * 2);
+    const availH = Math.max(80, wrapSize.h - FELT_HALF_H * 2);
+    // 宽高比限制在 1.9–3.0：太窄会挤，太扁（矮屏）也不至于离谱；中间区间尽量铺满可用空间
+    const ratio = Math.min(3, Math.max(1.9, availW / availH));
+    const h = Math.min(availH, availW / ratio);
+    const w = h * ratio;
+    return { w, h, left: (wrapSize.w - w) / 2, top: (wrapSize.h - h) / 2 };
+  }, [wrapSize]);
 
   const streetName = { preflop: '翻牌前', flop: '翻牌', turn: '转牌', river: '河牌', showdown: '摊牌' }[state.street];
 
@@ -109,7 +185,6 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
 
   /* ---------- 动画事件 ---------- */
   const events = useHandEvents(state);
-  const wrapRef = useRef<HTMLDivElement>(null);
   const potRef = useRef<HTMLDivElement>(null);
   const avatarRefs = useRef<(HTMLDivElement | null)[]>([]);
   // 每个座位最后一次出现"下注 N"胶囊时的位置（街切换时 .bet 已卸载，仍能从原位起飞）
@@ -117,7 +192,7 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
   const [potBump, setPotBump] = useState(0);
 
   useEffect(() => {
-    const wrap = wrapRef.current;
+    const wrap = tableWrapRef.current;
     if (!wrap) return;
     const e = events;
     // 收注：从各座位"下注 N"最后出现的位置飞向底池
@@ -188,8 +263,11 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
         </div>
       </div>
 
-      <div className="table-wrap" ref={wrapRef}>
-        <div className="table-felt">
+      <div className="table-wrap" ref={tableWrapRef}>
+        <div
+          className="table-felt"
+          style={{ left: felt.left, top: felt.top, width: felt.w, height: felt.h }}
+        >
           <div className="table-rim" />
           <div className="table-inner">
             <div className="board">
@@ -219,24 +297,25 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
         </div>
 
         {seats.map((s, i) => {
-          const angle = (ANGLES[i] ?? 0) * (Math.PI / 180);
-          // 椭圆参数：半径按百分比
-          const rx = 42;
-          const ry = 43;
-          const x = 50 + rx * Math.cos(angle);
-          const sy = Math.sin(angle);
-          // 所有座位统一横向布局：头像 | 名字/筹码/下注 | 手牌 并排，块高只有 ~56px，以椭圆上的锚点为中心。
+          // 圆角矩形（跑道形）桌面：座位沿桌边等弧长分布。
+          // ANGLES 作为周长相位（-90° = 顶部中点，顺时针），映射到跑道形周长后再反解为 (x%, y%)。
+          // 所有座位统一横向布局：头像 | 名字/筹码/下注 | 手牌 并排，块高只有 ~56px，以锚点为中心。
           // 之前竖向块（头像在上、手牌在下）高 ~178px，9 人满员时上半圈与下半圈在两侧必然重叠；
           // 横向块之间任意相邻座位在 x 或 y 方向都有 ≥ 87px 的间隔。
-          // 头像靠桌边、手牌朝桌心：右半圆 DOM 反排，左半圆正排
-          const y = 50 + ry * sy;
+          // 头像靠桌边、手牌朝桌心：右半圈 DOM 反排，左半圈正排
+          // 座位块（约 190×58，scale .95 后 181×55）以锚点为中心，锚点直接落在跑道形桌面边界上，
+          // 于是每张座位块恰好一半坐在桌内、一半露在桌外，且永远不会越出 .table-wrap（被 overflow:hidden 裁掉）。
+          const unit = seatOnRacetrack((ANGLES[i] ?? 0) * (Math.PI / 180), felt.w / Math.max(1, felt.h));
+          const x = ((felt.left + (unit.x / 100) * felt.w) / Math.max(1, wrapSize.w)) * 100;
+          const y = ((felt.top + (unit.y / 100) * felt.h) / Math.max(1, wrapSize.h)) * 100;
+          const right = x >= 50;
           return (
             <SeatView
               key={i}
               seat={s}
               x={x}
               y={y}
-              side={Math.cos(angle) >= 0 ? 'right' : 'left'}
+              side={right ? 'right' : 'left'}
               onSit={onSit}
               canSit={!me?.inHand}
               onAddBot={onAddBot}
@@ -248,7 +327,7 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
               betRef={(el) => {
                 if (el) {
                   const r = el.getBoundingClientRect();
-                  const w = wrapRef.current?.getBoundingClientRect();
+                  const w = tableWrapRef.current?.getBoundingClientRect();
                   if (w) betPosRef.current[i] = { x: r.left + r.width / 2 - w.left, y: r.top + r.height / 2 - w.top };
                 }
               }}
