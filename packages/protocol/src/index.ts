@@ -209,6 +209,8 @@ export interface SetBlindsMsg {
 
 export interface RebuyMsg {
   type: 'rebuy';
+  /** 买入金额（ chips ）。不传或 <=0 用默认买入；超过上限会被拒绝 */
+  amount?: number;
 }
 
 export interface LeaveSeatMsg {
@@ -282,6 +284,19 @@ export interface RoomState {
   startingStack: number;
   handInProgress: boolean;
   hostId: PlayerId | null;
+  /** 重新买入规则 */
+  rebuy: RebuyRule;
+}
+
+/** 重新买入（补码）规则 */
+export interface RebuyRule {
+  /** 单次买入的默认金额 */
+  default: number;
+  /** 单次买入的最小 / 最大金额（含） */
+  min: number;
+  max: number;
+  /** 手牌进行中是否允许补码（补码的筹码在下一手生效） */
+  allowedDuringHand: boolean;
 }
 
 export interface YourIdMsg {

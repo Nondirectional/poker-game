@@ -49,6 +49,9 @@ export const config = {
   },
   dbPath: process.env.DB_PATH ?? resolve(process.cwd(), 'data/poker.db'),
   startingStack: int('STARTING_STACK', 2000),
+  /** 重新买入：单次最小 / 最大金额。0 = 自动（最小 1 个大盲、最大 = 起始筹码 ×5） */
+  rebuyMin: int('REBUY_MIN', 0),
+  rebuyMax: int('REBUY_MAX', 0),
   maxSeats: 9,
   actionTimeoutSec: int('ACTION_TIMEOUT_SEC', 60),
   /** 断线玩家轮到时的自动行动等待（秒） */

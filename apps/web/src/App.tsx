@@ -107,12 +107,13 @@ export default function App() {
           onLeave={() => {
             net.send({ type: 'stand_up' });
           }}
-          onRebuy={() => net.send({ type: 'rebuy' })}
+          onRebuy={(amount) => net.send(amount === undefined ? { type: 'rebuy' } : { type: 'rebuy', amount })}
           onOpenRoom={() => net.send({ type: 'stand_up' })}
           onSit={(seat) => net.send({ type: 'sit', seat })}
           onAddBot={(seat) => net.send({ type: 'add_bot', seat, style: 'tag', difficulty: 'normal' })}
           onAddBotStyle={(style, difficulty) => net.send({ type: 'add_bot', seat: -1, style, difficulty })}
           canAddBot={room?.hostId === net.playerId && !state.showdown}
+          rebuyRule={room?.rebuy ?? null}
         />
       )}
       {screen === 'table' && !state && room && <div className="center-msg">正在连接牌桌…</div>}

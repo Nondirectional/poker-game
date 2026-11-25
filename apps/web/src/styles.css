@@ -837,6 +837,33 @@ input.num {
   gap: 14px;
   color: var(--dim);
 }
+.rebuy-title {
+  color: var(--red);
+  font-weight: 600;
+}
+.rebuy-opts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rebuy-input {
+  width: 96px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.rebuy-input:disabled {
+  opacity: 0.5;
+}
+button.mini.on {
+  border-color: var(--gold);
+  color: var(--gold);
+}
 .waiting-text {
   font-size: 13px;
   color: var(--dim);

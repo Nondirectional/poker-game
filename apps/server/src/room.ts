@@ -1,5 +1,5 @@
 import { pickFreeSeat } from '@poker/protocol';
-import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownInfo, BotStyle, BotDifficulty, Seat } from '@poker/protocol';
+import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownInfo, BotStyle, BotDifficulty, Seat, RebuyRule } from '@poker/protocol';
 import { Hand, createRng, describeHand, type HandPlayer } from '@poker/engine';
 import { config } from './config';
 import { saveHand, upsertPlayer } from './db';
@@ -182,7 +182,18 @@ export class Room {
       startingStack: config.startingStack,
       handInProgress: this.inProgress,
       hostId: this.hostId,
+      rebuy: this.rebuyRule(),
     };
+  }
+
+  /** 重新买入规则：最小 = 1 个大盲；最大 = max(起始筹码×5, 起始筹码)，并受环境变量 REBUY_MIN/REBUY_MAX 约束 */
+  rebuyRule(): RebuyRule {
+    const autoMin = Math.max(1, this.bb);
+    const autoMax = Math.max(this.bb * 2, config.startingStack * 5);
+    let min = config.rebuyMin > 0 ? config.rebuyMin : autoMin;
+    let max = config.rebuyMax > 0 ? config.rebuyMax : autoMax;
+    min = Math.max(1, Math.min(min, max));
+    return { default: config.startingStack, min, max, allowedDuringHand: true };
   }
 
   /** 生成面向 viewerId 的个性化 GameState（其他人的手牌隐藏） */
@@ -259,12 +270,14 @@ export class Room {
         isHuman: o ? !o.player.isBot : false,
         isYou,
         avatar: o?.player.avatar ?? null,
-        stack: hp ? hp.stack : (o?.player.stack ?? 0),
+        // 牌局进行中显示本手内的实时筹码；摊牌后 hp.stack 是旧值，显示房间余额（可能已补码）
+        stack: hp ? (live ? hp.stack : o?.player.stack ?? hp.stack) : (o?.player.stack ?? 0),
         committed: hp?.committed ?? 0,
         streetBet: hp?.streetBet ?? 0,
         folded: hp ? hp.folded : false,
-        allIn: hp?.allIn ?? false,
-        inHand: hp !== undefined,
+        // 手牌结束后所有玩家都不再"在局"：前端据此显示"准备/补码"而不是继续等待；ALL-IN 标签也只在牌局进行中有意义
+        allIn: live ? (hp?.allIn ?? false) : false,
+        inHand: live && hp !== undefined,
         cards,
         revealedCards: revealed,
         lastAction: null,
@@ -412,12 +425,35 @@ export class Room {
     this.maybeCleanup();
   }
 
-  rebuy(playerId: string): void {
+  /**
+   * 重新买入（补码）：给已入座玩家补充筹码。
+   * - 只能在本手未参与时补码（输光后 hand 结束、或本手从未入局）；筹码立即计入 stack，下一手生效
+   * - 金额默认 config.startingStack，可自定义，范围 [rule.min, rule.max]
+   * - 补码到 stack 不得超过 rule.max（防止无限堆筹码）
+   */
+  rebuy(playerId: string, amount?: number): void {
     const seat = this.seatOf(playerId);
     if (seat < 0) throw new Error('请先入座');
     if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束');
-    this.occupants[seat]!.player.stack = config.startingStack;
+    const rule = this.rebuyRule();
+    const o = this.occupants[seat]!;
+    if (o.player.stack >= rule.max) throw new Error(`筹码已达到上限 ${rule.max}`);
+    let n: number;
+    if (amount === undefined || amount === null || amount <= 0) {
+      n = rule.default;
+    } else {
+      n = Math.round(amount);
+      if (!Number.isFinite(n)) throw new Error('买入金额无效');
+      if (n < rule.min) throw new Error(`至少买入 ${rule.min}`);
+    }
+    // 超过上限的部分自动截断，而不是报错：玩家想买 5000 但上限 6000、当前 2000 → 买 4000
+    n = Math.min(n, rule.max - o.player.stack);
+    if (n < rule.min) throw new Error(`筹码已接近上限，至少买入 ${rule.min}`);
+    o.player.stack += n;
+    this.broadcast({ type: 'chat', from: 'system', fromName: '', text: `${o.player.name} 重新买入 ${n}，当前 ${o.player.stack}` });
     this.broadcastRoom();
+    // hand 已结束时 hp.stack 是旧值，前端座位显示以 game_state 为准，必须重新推送
+    this.pushState();
     this.maybeAutoStart();
   }
 

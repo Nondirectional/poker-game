@@ -164,7 +164,7 @@ async function handle(session: Session, msg: ClientMsg): Promise<void> {
     }
     case 'rebuy': {
       try {
-        session.room?.rebuy(session.id);
+        session.room?.rebuy(session.id, typeof msg.amount === 'number' ? msg.amount : undefined);
       } catch (e) {
         err(session, (e as Error).message);
       }

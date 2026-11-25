@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Card, GameState, PlayerMove, Seat } from '@poker/protocol';
+import type { Card, GameState, PlayerMove, RebuyRule, Seat } from '@poker/protocol';
 import { BOT_STYLE_LABEL, SEAT_ANGLES, pickFreeSeat, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
 import { flyChips, useCountUp, useHandEvents, type HandEvents } from './useHandAnim';
@@ -12,18 +12,67 @@ interface Props {
   onChat: (text: string) => void;
   onReady: () => void;
   onLeave: () => void;
-  onRebuy: () => void;
+  onRebuy: (amount?: number) => void;
   onOpenRoom: () => void;
   onSit: (seat: number) => void;
   onAddBot: (seat: number) => void;
   onAddBotStyle: (style: BotStyle, difficulty: BotDifficulty) => void;
   canAddBot: boolean;
+  /** 补码规则（来自 room_state）；未加入房间信息时为 null */
+  rebuyRule: RebuyRule | null;
 }
 
 /** 9 个座位沿椭圆分布（角度从顶部顺时针），与服务端自动选座共用同一张表 */
 const ANGLES = SEAT_ANGLES;
 
-export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot }: Props) {
+/**
+ * 补码面板：筹码输光后显示。
+ * - 快捷金额：默认买入、½、2×
+ * - 自定义输入（范围 [rule.min, rule.max - stack]）
+ * - 服务端会把超过"上限 - 当前筹码"的部分截断
+ */
+function RebuyPanel({ me, rule, onRebuy }: { me: Seat; rule: RebuyRule | null; onRebuy: (amount?: number) => void }) {
+  const maxAdd = rule ? Math.max(0, rule.max - me.stack) : Infinity;
+  const min = rule?.min ?? 1;
+  const def = rule?.default ?? 0;
+  const [amount, setAmount] = useState<number>(def);
+  useEffect(() => setAmount(def), [def]);
+  // 自定义输入：空串时置 0（按钮禁用），而不是回退到默认值，避免"看起来买 3000 实际买 2000"
+  const setCustom = (raw: string) => setAmount(raw.trim() === '' ? 0 : Number(raw));
+  const quick = Array.from(new Set([def, Math.round(def / 2), def * 2])).filter((v) => v >= min && v <= maxAdd);
+  const can = rule !== null && maxAdd >= min;
+  return (
+    <>
+      <span className="rebuy-title">筹码已用尽</span>
+      {rule && (
+        <div className="rebuy-opts">
+          <div className="quick">
+            {quick.map((v) => (
+              <button key={v} className={'mini ' + (amount === v ? 'on' : '')} onClick={() => setAmount(v)} type="button">
+                {v}
+              </button>
+            ))}
+          </div>
+          <input
+            className="rebuy-input"
+            type="number"
+            min={min}
+            max={maxAdd}
+            step={1}
+            value={amount === 0 ? '' : amount}
+            onChange={(e) => setCustom(e.target.value)}
+            disabled={!can}
+          />
+          <button className="primary" onClick={() => onRebuy(amount)} disabled={!can || amount < min || amount > maxAdd} type="button">
+            重新买入{can && amount >= min && amount <= maxAdd ? ' ' + amount : ''}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule }: Props) {
   const me = state.seats.find((s) => s.isYou);
   // "+ 机器人"只显示在推荐的空位上（与已占座位角度差最大），避免相邻座位块互相遮挡
   const botSeat = canAddBot && state.handNumber === 0 ? pickFreeSeat((i) => !!state.seats.find((s) => s.index === i)?.playerId, state.seats.length) : -1;
@@ -213,10 +262,12 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
           {!me?.inHand && me?.playerId && (
             <div className="waiting">
               {me.stack <= 0 ? (
+                <RebuyPanel me={me} rule={rebuyRule} onRebuy={onRebuy} />
+              ) : me.stack < Math.max(rebuyRule?.min ?? 0, state.blinds.bb) ? (
                 <>
-                  <span>筹码已用尽</span>
-                  <button className="primary" onClick={onRebuy} type="button">
-                    重新买入
+                  <span>筹码偏低，建议补码</span>
+                  <button className="primary" onClick={() => onRebuy()} type="button">
+                    补码 {rebuyRule?.default ?? ''}
                   </button>
                 </>
               ) : (
