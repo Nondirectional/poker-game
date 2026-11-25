@@ -889,6 +889,8 @@ button.primary.lg {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  /* 底部操作区固定高度：无论轮到我行动还是等待，牌桌可用空间都不再变化 */
+  --bottom-h: 190px;
 }
 .topbar {
   display: flex;
@@ -1290,7 +1292,10 @@ button.primary.lg {
   gap: 12px;
   padding: 10px 16px 14px;
   align-items: stretch;
-  min-height: 190px;
+  /* 固定占位，避免「轮到我行动」时把牌桌挤小 */
+  flex: 0 0 var(--bottom-h);
+  height: var(--bottom-h);
+  box-sizing: border-box;
 }
 .chat {
   width: 320px;
@@ -1349,16 +1354,35 @@ button.primary.lg {
   font-size: 12px;
 }
 .action-panel {
+  position: relative;
   flex: 1;
+  min-width: 0;
   background: rgba(20, 27, 38, 0.92);
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 12px 16px;
-  display: flex;
+  padding: 10px 16px;
+  box-sizing: border-box;
+  /* 两列栅格：左边手牌、右边操作，高度不随状态变化，也不再"折行长高" */
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: 'cards controls';
   align-items: center;
-  justify-content: center;
-  gap: 24px;
-  flex-wrap: wrap;
+  justify-items: center;
+  gap: 6px 20px;
+}
+.action-panel .my-cards {
+  grid-area: cards;
+}
+.action-panel .controls {
+  grid-area: controls;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.action-panel .waiting {
+  grid-column: 1 / -1;
 }
 .action-panel.active {
   border-color: var(--gold);
@@ -1374,6 +1398,20 @@ button.primary.lg {
   font-size: 11px;
   color: var(--dim);
 }
+/* 没轮到我时：手牌横排，整体只占一行，不改变面板高度 */
+.my-cards.idle {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+.my-cards.idle .label {
+  display: none;
+}
+.my-cards.idle .waiting-text {
+  font-size: 13px;
+  color: var(--dim);
+}
 .buttons {
   display: flex;
   gap: 10px;
@@ -1387,6 +1425,32 @@ button.primary.lg {
   border-radius: 8px;
   color: #fff;
   min-width: 110px;
+}
+/* 窄屏收一收按钮尺寸，保证操作区永远装得进固定高度、不折行溢出 */
+@media (max-width: 1060px) {
+  .btn {
+    min-width: 72px;
+    padding: 9px 10px;
+    font-size: 13px;
+  }
+  .slider {
+    max-width: 100%;
+  }
+  /* 给右上角的倒计时让出一条空间，避免压住按钮 */
+  .action-panel {
+    padding-top: 22px;
+  }
+  .card-row.lg .card {
+    width: 72px;
+    height: 100px;
+    padding: 6px 4px 4px 6px;
+  }
+  .card-row.lg .card .pip {
+    font-size: 44px;
+  }
+}
+.quick .mini {
+  white-space: nowrap;
 }
 .btn.fold {
   background: linear-gradient(180deg, #e35d5d, #b53232);
@@ -1427,8 +1491,12 @@ button.primary.lg {
   gap: 6px;
 }
 .timer {
+  position: absolute;
+  top: 10px;
+  right: 14px;
   font-size: 12px;
   color: var(--gold);
+  pointer-events: none;
 }
 .waiting {
   display: flex;

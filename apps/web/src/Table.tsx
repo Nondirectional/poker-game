@@ -369,8 +369,9 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, onLea
                 <div className="label">你的手牌</div>
                 {me.cards && <CardRow cards={me.cards} large dealing={dealing} />}
               </div>
-              <div className="buttons">
-                {toCall > 0 && !me.allIn && (
+              <div className="controls">
+                <div className="buttons">
+                  {toCall > 0 && !me.allIn && (
                   <button className="btn fold" onClick={() => act({ type: 'fold' })} type="button">
                     弃牌
                   </button>
@@ -385,41 +386,42 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, onLea
                     跟注 {Math.min(toCall, me.stack)}
                   </button>
                 )}
+                  {canRaise && (
+                    <>
+                      {state.currentBet === 0 ? (
+                        <button className="btn raise" onClick={() => act({ type: 'bet', amount: raiseTo })} type="button">
+                          下注 {raiseTo}
+                        </button>
+                      ) : (
+                        <button className="btn raise" onClick={() => act({ type: 'raise', amount: raiseTo })} type="button">
+                          加注到 {raiseTo}
+                        </button>
+                      )}
+                      <button className="btn allin" onClick={() => act({ type: 'allin' })} type="button">
+                        全下 {maxTo}
+                      </button>
+                    </>
+                  )}
+                </div>
                 {canRaise && (
-                  <>
-                    {state.currentBet === 0 ? (
-                      <button className="btn raise" onClick={() => act({ type: 'bet', amount: raiseTo })} type="button">
-                        下注 {raiseTo}
+                  <div className="slider">
+                    <span>{minTo}</span>
+                    <input type="range" min={minTo} max={maxTo} step={state.blinds.bb} value={Math.min(raiseTo, maxTo)} onChange={(e) => setRaiseTo(Number(e.target.value))} />
+                    <span>{maxTo}</span>
+                    <div className="quick">
+                      <button className="mini" onClick={() => setRaiseTo(Math.min(maxTo, Math.round(state.pots.total * 0.5)))} type="button">
+                        ½ 池
                       </button>
-                    ) : (
-                      <button className="btn raise" onClick={() => act({ type: 'raise', amount: raiseTo })} type="button">
-                        加注到 {raiseTo}
+                      <button className="mini" onClick={() => setRaiseTo(Math.min(maxTo, state.pots.total))} type="button">
+                        满池
                       </button>
-                    )}
-                    <button className="btn allin" onClick={() => act({ type: 'allin' })} type="button">
-                      全下 {maxTo}
-                    </button>
-                  </>
+                      <button className="mini" onClick={() => setRaiseTo(maxTo)} type="button">
+                        全下
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
-              {canRaise && (
-                <div className="slider">
-                  <span>{minTo}</span>
-                  <input type="range" min={minTo} max={maxTo} step={state.blinds.bb} value={Math.min(raiseTo, maxTo)} onChange={(e) => setRaiseTo(Number(e.target.value))} />
-                  <span>{maxTo}</span>
-                  <div className="quick">
-                    <button className="mini" onClick={() => setRaiseTo(Math.min(maxTo, Math.round(state.pots.total * 0.5)))} type="button">
-                      ½ 池
-                    </button>
-                    <button className="mini" onClick={() => setRaiseTo(Math.min(maxTo, state.pots.total))} type="button">
-                      满池
-                    </button>
-                    <button className="mini" onClick={() => setRaiseTo(maxTo)} type="button">
-                      全下
-                    </button>
-                  </div>
-                </div>
-              )}
               {me.timeLeft !== null && <div className={`timer ${me.timeLeft <= 10 ? 'urgent' : ''}`}>剩余 {me.timeLeft}s</div>}
             </>
           )}
