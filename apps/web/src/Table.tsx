@@ -38,6 +38,8 @@ const ANGLES = SEAT_ANGLES;
 // 座位块（约 190×58，scale .95 后 181×55）的一半，用于把桌面从 wrap 四周内缩，保证座位不被裁切
 const FELT_HALF_W = 97;
 const FELT_HALF_H = 30;
+/* 座位锚点向桌心收的比例：上下沿座位的名字/下注标签不会被牌桌区域裁掉 */
+const ANCHOR_INSET_Y = 0.88;
 
 /**
  * 跑道形（圆角矩形，两端半圆）桌面上按"等弧长"定位座位。
@@ -309,7 +311,8 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, onLea
           // 于是每张座位块恰好一半坐在桌内、一半露在桌外，且永远不会越出 .table-wrap（被 overflow:hidden 裁掉）。
           const unit = seatOnRacetrack((ANGLES[i] ?? 0) * (Math.PI / 180), felt.w / Math.max(1, felt.h));
           const x = ((felt.left + (unit.x / 100) * felt.w) / Math.max(1, wrapSize.w)) * 100;
-          const y = ((felt.top + (unit.y / 100) * felt.h) / Math.max(1, wrapSize.h)) * 100;
+          const anchorY = 50 + (unit.y - 50) * ANCHOR_INSET_Y;
+          const y = ((felt.top + (anchorY / 100) * felt.h) / Math.max(1, wrapSize.h)) * 100;
           const right = x >= 50;
           return (
             <SeatView
