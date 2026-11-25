@@ -1,4 +1,5 @@
 import type { ClientMsg, ServerMsg } from '@poker/protocol';
+import { loadAuth } from './AuthPanel';
 
 export type Listener = (msg: ServerMsg) => void;
 
@@ -39,7 +40,8 @@ export class Net {
       if (this.playerId && this.roomCode) {
         const name = localStorage.getItem('poker.name') ?? '玩家';
         const avatar = localStorage.getItem('poker.avatar') ?? '🃏';
-        this.send({ type: 'reconnect', code: this.roomCode, playerId: this.playerId, name, avatar });
+        const token = loadAuth()?.token;
+        this.send({ type: 'reconnect', code: this.roomCode, playerId: this.playerId, name, avatar, token });
       }
     });
     ws.addEventListener('message', (ev) => {

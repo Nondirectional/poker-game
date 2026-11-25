@@ -5,6 +5,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientMsg, ServerMsg } from '@poker/protocol';
 import { config, lanAddresses, llmEnabled } from './config';
 import { Room, randomCode } from './room';
+import { leaderboard, leaderboardCount, loginOrRegister, logout as authLogout, renameUser, userByToken, userProfile } from './auth';
 
 // ---------------------------------------------------------------------------
 // 会话
@@ -17,6 +18,9 @@ interface Session {
   avatar: string;
   room: Room | null;
   alive: boolean;
+  /** 已登录账号的 token 与 user id；游客为 null */
+  token: string | null;
+  userId: string | null;
 }
 
 const sessions = new Map<string, Session>();
@@ -52,6 +56,26 @@ function newId(): string {
 // 房间管理
 // ---------------------------------------------------------------------------
 
+/** 推送排行榜给房间内所有已登录玩家 */
+function pushLeaderboard(room: Room): void {
+  const seen = new Set<string>();
+  for (const { occupant, userId } of room.boundUsers()) {
+    if (!occupant.send || seen.has(userId)) continue;
+    seen.add(userId);
+    occupant.send(buildLeaderboardMsg(userId));
+  }
+}
+
+function buildLeaderboardMsg(viewerUserId: string | null): ServerMsg {
+  const me = viewerUserId ? userProfile(viewerUserId) : null;
+  const entries = leaderboard(50, 1).map((r, i) => ({
+    rank: i + 1,
+    ...r,
+    isYou: me !== null && r.username === me.username,
+  }));
+  return { type: 'leaderboard', entries, total: leaderboardCount(1), updatedAt: Date.now() };
+}
+
 function createRoom(): Room {
   for (;;) {
     const code = randomCode(6);
@@ -60,6 +84,7 @@ function createRoom(): Room {
         rooms.delete(r.code);
         room.dispose();
       });
+      room.onSettle = () => pushLeaderboard(room);
       rooms.set(code, room);
       return room;
     }
@@ -72,15 +97,68 @@ function createRoom(): Room {
 
 async function handle(session: Session, msg: ClientMsg): Promise<void> {
   switch (msg.type) {
+    case 'login': {
+      try {
+        let user = session.userId ? userByToken(session.token) : null;
+        if (!user && typeof msg.token === 'string' && msg.token) {
+          // 重连：用持久化的 token 恢复登录态
+          user = userByToken(msg.token);
+          if (user) {
+            session.token = msg.token;
+            session.userId = user.id;
+            session.name = user.nick;
+            session.avatar = user.avatar;
+            if (session.room) session.room.bindUser(session.id, user.id);
+          }
+        }
+        if (user) {
+          // 已登录：直接复用，不改密码；若带了新的昵称/头像则同步
+          const nick = typeof msg.nick === 'string' ? sanitizeName(msg.nick) : null;
+          const avatar = typeof msg.avatar === 'string' ? sanitizeAvatar(msg.avatar) : null;
+          if (nick || avatar) {
+            renameUser(user.id, nick ?? user.nick, avatar ?? user.avatar);
+            session.name = nick ?? user.nick;
+            session.avatar = avatar ?? user.avatar;
+            if (session.room) session.room.renamePlayer(session.id, session.name, session.avatar);
+          }
+          send(session.ws, { type: 'auth_ok', token: session.token!, user: userProfile(user.id) });
+          if (session.room) pushLeaderboard(session.room);
+          return;
+        }
+        const { token, user: u } = loginOrRegister(msg.username, msg.password, sanitizeName(msg.nick), sanitizeAvatar(msg.avatar));
+        session.token = token;
+        session.userId = u.id;
+        session.name = u.nick;
+        session.avatar = u.avatar;
+        if (session.room) {
+          session.room.bindUser(session.id, u.id);
+          session.room.renamePlayer(session.id, u.nick, u.avatar);
+        }
+        send(session.ws, { type: 'auth_ok', token, user: userProfile(u.id) });
+        if (session.room) pushLeaderboard(session.room);
+      } catch (e) {
+        send(session.ws, { type: 'auth_fail', message: (e as Error).message });
+      }
+      return;
+    }
+    case 'logout': {
+      if (session.token) authLogout(session.token);
+      session.token = null;
+      session.userId = null;
+      if (session.room) session.room.bindUser(session.id, null);
+      send(session.ws, { type: 'auth_ok', token: '', user: null });
+      return;
+    }
     case 'create_room': {
-      session.name = sanitizeName(msg.name);
-      session.avatar = sanitizeAvatar(msg.avatar);
+      session.name = session.userId ? session.name : sanitizeName(msg.name);
+      session.avatar = session.userId ? session.avatar : sanitizeAvatar(msg.avatar);
       if (session.room) {
         session.room.leave(session.id);
         session.room = null;
       }
       const room = createRoom();
       room.join(session.id, session.name, session.avatar);
+      if (session.userId) room.bindUser(session.id, session.userId);
       room.attach(session.id, (m) => send(session.ws, m));
       session.room = room;
       send(session.ws, { type: 'joined', roomId: room.id, code: room.code, playerId: session.id });
@@ -106,6 +184,7 @@ async function handle(session: Session, msg: ClientMsg): Promise<void> {
         err(session, (e as Error).message);
         return;
       }
+      if (session.userId) room.bindUser(session.id, session.userId);
       room.attach(session.id, (m) => send(session.ws, m));
       session.room = room;
       send(session.ws, { type: 'joined', roomId: room.id, code: room.code, playerId: session.id });
@@ -124,12 +203,22 @@ async function handle(session: Session, msg: ClientMsg): Promise<void> {
       session.id = msg.playerId;
       session.name = sanitizeName(msg.name);
       session.avatar = sanitizeAvatar(msg.avatar);
+      // 重连时用 token 恢复登录态
+      const tok = typeof msg.token === 'string' ? msg.token : null;
+      const u = tok ? userByToken(tok) : null;
+      if (u) {
+        session.token = tok;
+        session.userId = u.id;
+        session.name = u.nick;
+        session.avatar = u.avatar;
+      }
       try {
         room.attach(msg.playerId, (m) => send(session.ws, m));
       } catch {
         err(session, '无法重连：座位已释放');
         return;
       }
+      if (session.userId) room.bindUser(msg.playerId, session.userId);
       // 同一身份的旧连接（如重复标签页）踢掉，避免两个 socket 同时收消息
       const old = sessions.get(msg.playerId);
       if (old && old !== session && old.ws) {
@@ -275,6 +364,12 @@ const WEB_DIST = resolve(import.meta.dirname, '../../web/dist');
 
 function serveStatic(req: IncomingMessage, res: ServerResponse): void {
   const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');
+  if (urlPath === '/api/leaderboard') {
+    const rows = leaderboard(50, 1).map((r, i) => ({ rank: i + 1, username: r.username, nick: r.nick, avatar: r.avatar, hands: r.hands, wins: r.wins, net: r.net }));
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ entries: rows, total: leaderboardCount(1) }));
+    return;
+  }
   if (urlPath === '/api/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, rooms: rooms.size, sessions: sessions.size, llm: llmEnabled() }));
@@ -321,7 +416,7 @@ const wss = new WebSocketServer({ noServer: true });
 
 server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => {
-    const session: Session = { id: newId(), ws, name: '玩家', avatar: '🃏', room: null, alive: true };
+    const session: Session = { id: newId(), ws, name: '玩家', avatar: '🃏', room: null, alive: true, token: null, userId: null };
     wsSession.set(ws, session);
     sessions.set(session.id, session);
     ws.on('message', (raw) => onMessage(session, raw));

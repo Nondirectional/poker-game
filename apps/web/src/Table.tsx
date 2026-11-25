@@ -3,6 +3,9 @@ import type { Card, GameState, PlayerMove, RebuyRule, Seat } from '@poker/protoc
 import { BOT_STYLE_LABEL, SEAT_ANGLES, pickFreeSeat, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
 import { flyChips, useCountUp, useHandEvents, type HandEvents } from './useHandAnim';
+import { Leaderboard } from './Leaderboard';
+import type { AuthState } from './AuthPanel';
+import type { LeaderboardEntry } from '@poker/protocol';
 
 interface Props {
   state: GameState;
@@ -20,6 +23,11 @@ interface Props {
   canAddBot: boolean;
   /** 补码规则（来自 room_state）；未加入房间信息时为 null */
   rebuyRule: RebuyRule | null;
+  /** 登录态；null 表示游客 */
+  auth: AuthState | null;
+  onLogout: () => void;
+  leaderboard: LeaderboardEntry[] | null;
+  leaderboardTotal: number;
 }
 
 /** 9 个座位沿椭圆分布（角度从顶部顺时针），与服务端自动选座共用同一张表 */
@@ -72,7 +80,7 @@ function RebuyPanel({ me, rule, onRebuy }: { me: Seat; rule: RebuyRule | null; o
   );
 }
 
-export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule }: Props) {
+export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule, auth, onLogout, leaderboard, leaderboardTotal }: Props) {
   const me = state.seats.find((s) => s.isYou);
   // "+ 机器人"只显示在推荐的空位上（与已占座位角度差最大），避免相邻座位块互相遮挡
   const botSeat = canAddBot && state.handNumber === 0 ? pickFreeSeat((i) => !!state.seats.find((s) => s.index === i)?.playerId, state.seats.length) : -1;
@@ -86,6 +94,7 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
 
   const [chatText, setChatText] = useState('');
   const [showRoom, setShowRoom] = useState(false);
+  const [showLb, setShowLb] = useState(false);
 
   const seats = state.seats;
   const seatedCount = seats.filter((s) => s.inHand || (s.playerId && !s.folded)).length;
@@ -152,6 +161,19 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
           {state.blinds.sb > 0 && <span className="dim"> · 盲注 {state.blinds.sb}/{state.blinds.bb}</span>}
         </div>
         <div className="top-actions">
+          {auth && (
+            <span className="auth-chip" title={`@${auth.username}`}>
+              <i>{auth.avatar}</i>
+              {auth.nick}
+              <b className={auth.net >= 0 ? 'pos' : 'neg'}>
+                {auth.net >= 0 ? '+' : ''}
+                {auth.net}
+              </b>
+            </span>
+          )}
+          <button className="ghost small" onClick={() => setShowLb(true)} type="button">
+            🏆 排行榜
+          </button>
           <button className="ghost small" onClick={() => setShowRoom(true)} type="button">
             房间信息
           </button>
@@ -349,6 +371,15 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
         </div>
       </div>
 
+      {showLb && (
+        <Leaderboard
+          entries={leaderboard ?? []}
+          total={leaderboardTotal}
+          loggedIn={!!auth}
+          onClose={() => setShowLb(false)}
+          onLogin={() => setShowLb(false)}
+        />
+      )}
       {showRoom && (
         <div className="modal-back" onClick={() => setShowRoom(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>

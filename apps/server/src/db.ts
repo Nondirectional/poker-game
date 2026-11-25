@@ -29,6 +29,21 @@ db.exec(`
     avatar TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    pass_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    nick TEXT NOT NULL,
+    avatar TEXT NOT NULL DEFAULT '🃏',
+    hands INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    net INTEGER NOT NULL DEFAULT 0,
+    buyin INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_users_net ON users(net DESC);
   CREATE TABLE IF NOT EXISTS stats (
     player_id TEXT NOT NULL,
     room_code TEXT NOT NULL,

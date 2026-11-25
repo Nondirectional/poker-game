@@ -228,6 +228,8 @@ export interface ReconnectMsg {
   playerId: string;
   name: string;
   avatar: string;
+  /** 已登录账号的 token，用于重连后恢复登录态 */
+  token?: string;
 }
 
 export interface PingMsg {
@@ -235,21 +237,7 @@ export interface PingMsg {
   t: number;
 }
 
-export type ClientMsg =
-  | CreateRoomMsg
-  | JoinRoomMsg
-  | SitMsg
-  | StandUpMsg
-  | ActMsg
-  | StartHandMsg
-  | AddBotMsg
-  | RemoveBotMsg
-  | SetBlindsMsg
-  | RebuyMsg
-  | LeaveSeatMsg
-  | ClientChatMsg
-  | ReconnectMsg
-  | PingMsg;
+
 
 // ---- 服务端 → 客户端 ----
 
@@ -351,4 +339,89 @@ export type ServerMsg =
   | ChatMsg
   | ActionLogMsg
   | ErrorMsg
-  | PongMsg;
+  | PongMsg
+  | AuthOkMsg
+  | AuthFailMsg
+  | LeaderboardMsg;
+
+// ---- 账号与排行榜 ----
+
+/** 登录/注册（用户名不存在时自动注册）。密码为简易口令，服务端加盐哈希后存储 */
+export interface LoginMsg {
+  type: 'login';
+  username?: string;
+  password?: string;
+  token?: string;
+  nick?: string;
+  avatar?: string;
+}
+
+/** 登出当前账号（回到游客身份） */
+export interface LogoutMsg {
+  type: 'logout';
+}
+
+export interface AuthOkMsg {
+  type: 'auth_ok';
+  token: string;
+  /** 登出时为 null（token 为空串） */
+  user: UserProfile | null;
+}
+
+export interface AuthFailMsg {
+  type: 'auth_fail';
+  message: string;
+}
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  nick: string;
+  avatar: string;
+  /** 累计手牌数 / 胜场（赢下任意一个池即算胜） */
+  hands: number;
+  wins: number;
+  /** 累计净盈亏（本手盈亏逐手累加，仅真人） */
+  net: number;
+  /** 累计买入（每次入座 = 起始筹码，每次补码 = 补码金额） */
+  buyin: number;
+  createdAt: string;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  username: string;
+  nick: string;
+  avatar: string;
+  hands: number;
+  wins: number;
+  net: number;
+  /** 本人在榜单中的名次；未上榜为 null */
+  isYou: boolean;
+}
+
+export interface LeaderboardMsg {
+  type: 'leaderboard';
+  entries: LeaderboardEntry[];
+  /** 榜单总数 */
+  total: number;
+  updatedAt: number;
+}
+
+export type ClientMsg =
+  | CreateRoomMsg
+  | JoinRoomMsg
+  | SitMsg
+  | StandUpMsg
+  | ActMsg
+  | StartHandMsg
+  | AddBotMsg
+  | RemoveBotMsg
+  | SetBlindsMsg
+  | RebuyMsg
+  | LeaveSeatMsg
+  | ClientChatMsg
+  | ReconnectMsg
+  | LoginMsg
+  | LogoutMsg
+  | PingMsg;

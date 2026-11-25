@@ -3,6 +3,7 @@ import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownI
 import { Hand, createRng, describeHand, type HandPlayer } from '@poker/engine';
 import { config } from './config';
 import { saveHand, upsertPlayer } from './db';
+import { addBuyin, recordHandResults } from './auth';
 import { decide, randomTableTalk, type DecisionContext, type BotPersona } from './bot';
 import { sanitizeSay } from './llm';
 
@@ -12,6 +13,10 @@ interface Occupant {
   player: RoomPlayer;
   /** null = 机器人或已断线 */
   send: Send | null;
+  /** 已登录账号的 user id；游客 / 机器人为 null */
+  userId: string | null;
+  /** 本手开始时的筹码（用于计算本手盈亏并累计到账号） */
+  handStart: number | null;
 }
 
 type Legal = ReturnType<Hand['legalMoves']>;
@@ -338,9 +343,36 @@ export class Room {
     if (existing) return existing.player;
     if (this.occupantList().length + this.standing.length >= config.maxSeats) throw new Error('房间已满');
     const p: RoomPlayer = { id: playerId, name, avatar, seat: -1, stack: 0, connected: true, isBot: false, style: null, difficulty: null, ready: false };
-    this.standing.push({ player: p, send: null });
+    this.standing.push({ player: p, send: null, userId: null, handStart: null });
     if (!this.hostId) this.hostId = playerId;
     return p;
+  }
+
+  /** 登录后更新座位上的昵称/头像 */
+  renamePlayer(playerId: string, name: string, avatar: string): void {
+    const o = this.findOccupant(playerId);
+    if (!o) return;
+    o.player.name = name;
+    o.player.avatar = avatar;
+    upsertPlayer(o.player.id, name, avatar);
+    this.broadcastRoom();
+    if (this.hand && !this.hand.isComplete) this.pushState();
+  }
+
+  /** 每手结算完成后的回调（用于推送排行榜） */
+  onSettle: (() => void) | null = null;
+
+  /** 绑定已登录账号：后续战绩、盈亏都累计到该账号 */
+  bindUser(playerId: string, userId: string | null): void {
+    const o = this.findOccupant(playerId);
+    if (o) o.userId = userId;
+  }
+
+  /** 当前座位上绑定了账号的真人（用于推送排行榜） */
+  boundUsers(): Array<{ occupant: Occupant; userId: string }> {
+    return this.humans()
+      .filter((o): o is Occupant => o.userId !== null)
+      .map((o) => ({ occupant: o, userId: o.userId! }));
   }
 
   attach(playerId: string, send: Send): void {
@@ -391,6 +423,7 @@ export class Room {
     o.player.stack = config.startingStack;
     this.occupants[seat] = o;
     upsertPlayer(o.player.id, o.player.name, o.player.avatar);
+    if (o.userId) addBuyin(o.userId, config.startingStack);
     this.broadcastRoom();
     this.maybeAutoStart();
     return seat;
@@ -450,6 +483,7 @@ export class Room {
     n = Math.min(n, rule.max - o.player.stack);
     if (n < rule.min) throw new Error(`筹码已接近上限，至少买入 ${rule.min}`);
     o.player.stack += n;
+    if (o.userId) addBuyin(o.userId, n);
     this.broadcast({ type: 'chat', from: 'system', fromName: '', text: `${o.player.name} 重新买入 ${n}，当前 ${o.player.stack}` });
     this.broadcastRoom();
     // hand 已结束时 hp.stack 是旧值，前端座位显示以 game_state 为准，必须重新推送
@@ -483,7 +517,7 @@ export class Room {
       difficulty,
       ready: true,
     };
-    this.occupants[seat] = { player: p, send: null };
+    this.occupants[seat] = { player: p, send: null, userId: null, handStart: null };
     this.broadcastRoom();
     this.maybeAutoStart();
     return p;
@@ -573,6 +607,7 @@ export class Room {
     this.lastResult = null;
     this.handHistory = [];
     const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
+    for (const o of alive) o.handStart = o.player.stack;
     const inputs = alive.map((o) => ({ id: o.player.id, name: o.player.name, stack: o.player.stack, seat: this.seatOf(o.player.id), isBot: o.player.isBot }));
     const dealerSeat = this.pickDealer(inputs.map((i) => i.seat));
     this.hand = new Hand(inputs, dealerSeat, { sb: this.sb, bb: this.bb }, createRng(seed), this.handNumber);
@@ -778,9 +813,23 @@ export class Room {
       : [];
     const winnerSeat = h.showdown ? (h.showdown.uncontested ? h.showdown.entries.find((e) => e.won > 0)?.seat ?? null : null) : null;
     this.lastResult = { results, uncontested: h.showdown?.uncontested ?? false, winnerSeat };
+    // 已登录真人：累计手数 / 胜场 / 本手盈亏到账号（盈亏 = 结束筹码 - 开始筹码，与补码无关，因为补码只发生在未参与本手时）
+    const settled: Array<{ userId: string; won: boolean; net: number }> = [];
     for (const hp of h.players) {
       const o = this.occupants[hp.seat];
-      if (o) o.player.stack = hp.stack;
+      if (!o) continue;
+      o.player.stack = hp.stack;
+      if (o.userId && o.handStart !== null) {
+        settled.push({ userId: o.userId, won: results.some((r) => r.seat === hp.seat && r.won > 0), net: hp.stack - o.handStart });
+      }
+      o.handStart = null;
+    }
+    if (settled.length) {
+      try {
+        recordHandResults(settled);
+      } catch (e) {
+        console.warn('[room] 记录账号战绩失败:', (e as Error).message);
+      }
     }
     saveHand({
       roomCode: this.code,
@@ -799,6 +848,13 @@ export class Room {
     });
     this.pushState();
     this.broadcastRoom();
+    if (this.onSettle) {
+      try {
+        this.onSettle();
+      } catch (e) {
+        console.warn('[room] 结算回调失败:', (e as Error).message);
+      }
+    }
     // 摊牌后多停留几秒让玩家看清结果，再自动开始下一手
     this.maybeAutoStart(h.showdown ? 6000 : 2500);
   }

@@ -4,6 +4,8 @@ import { Net } from './net';
 import { Lobby } from './Lobby';
 import { RoomPanel } from './RoomPanel';
 import { Table } from './Table';
+import { AuthPanel, type AuthState, loadAuth, saveAuth } from './AuthPanel';
+import type { LeaderboardEntry } from '@poker/protocol';
 
 type Screen = 'lobby' | 'room' | 'table';
 type ChatLine = { fromName: string; text: string; isSystem?: boolean };
@@ -20,12 +22,28 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
   const [connecting, setConnecting] = useState(false);
+  const [auth, setAuth] = useState<AuthState | null>(() => loadAuth());
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[] | null>(null);
+  const [leaderboardTotal, setLeaderboardTotal] = useState(0);
 
   useEffect(() => {
     net.connect();
     net.onStatus((s) => {
       setStatus(s.connected ? 'online' : 'offline');
+      const a = loadAuth();
+      if (s.connected && a) net.send({ type: 'login', token: a.token });
+      if (!s.connected) setAuthBusy(false);
     });
+    // 大厅初始榜单（游客也可见）；之后每手结算由 WS leaderboard 推送增量
+    fetch('/api/leaderboard')
+      .then((r) => r.json())
+      .then((d: { entries: LeaderboardEntry[]; total: number }) => {
+        setLeaderboard(d.entries);
+        setLeaderboardTotal(d.total);
+      })
+      .catch(() => {});
     const unsub = net.subscribe((msg: ServerMsg) => {
       switch (msg.type) {
         case 'joined':
@@ -46,6 +64,35 @@ export default function App() {
           break;
         case 'error':
           setError(msg.message);
+          break;
+        case 'auth_ok':
+          setAuthBusy(false);
+          setAuthError(null);
+          if (msg.user) {
+            const next: AuthState = {
+              token: msg.token,
+              username: msg.user.username,
+              nick: msg.user.nick,
+              avatar: msg.user.avatar,
+              hands: msg.user.hands,
+              wins: msg.user.wins,
+              net: msg.user.net,
+              buyin: msg.user.buyin,
+            };
+            saveAuth(next);
+            setAuth(next);
+          } else {
+            saveAuth(null);
+            setAuth(null);
+          }
+          break;
+        case 'auth_fail':
+          setAuthBusy(false);
+          setAuthError(msg.message);
+          break;
+        case 'leaderboard':
+          setLeaderboard(msg.entries);
+          setLeaderboardTotal(msg.total);
           break;
       }
     });
@@ -71,13 +118,53 @@ export default function App() {
   const sendAct = (move: PlayerMove) => net.send({ type: 'act', move });
   const sendChat = (text: string) => net.send({ type: 'chat', text });
 
+  const login = (username: string, password: string) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    const ok = net.send({
+      type: 'login',
+      username,
+      password,
+      nick: localStorage.getItem('poker.name') ?? undefined,
+      avatar: localStorage.getItem('poker.avatar') ?? undefined,
+    });
+    if (!ok) {
+      setAuthBusy(false);
+      setAuthError('尚未连接到服务器');
+    }
+  };
+  const logout = () => {
+    saveAuth(null);
+    setAuth(null);
+    net.send({ type: 'logout' });
+    if (room) fetch('/api/leaderboard').then((r) => r.json()).then((d) => { setLeaderboard(d.entries); setLeaderboardTotal(d.total); }).catch(() => {});
+  };
+  const changeProfile = (patch: { nick?: string; avatar?: string }) => {
+    if (!auth) return;
+    net.send({ type: 'login', token: auth.token, nick: patch.nick ?? auth.nick, avatar: patch.avatar ?? auth.avatar });
+  };
+
   const me = room?.players.find((p) => p.id === net.playerId);
   const seated = !!me && me.seat !== null && me.seat >= 0;
   const screen: Screen = !room ? 'lobby' : !seated ? 'room' : 'table';
 
   return (
     <>
-      {screen === 'lobby' && <Lobby onDone={enter} error={error} connecting={connecting || status === 'connecting'} />}
+      {screen === 'lobby' && (
+        <Lobby
+          onDone={enter}
+          error={error}
+          connecting={connecting || status === 'connecting'}
+          auth={auth}
+          authError={authError}
+          authBusy={authBusy}
+          onLogin={login}
+          onLogout={logout}
+          onProfileChange={changeProfile}
+          leaderboard={leaderboard}
+          leaderboardTotal={leaderboardTotal}
+        />
+      )}
       {screen === 'room' && room && (
         <RoomPanel
           room={room}
@@ -114,6 +201,10 @@ export default function App() {
           onAddBotStyle={(style, difficulty) => net.send({ type: 'add_bot', seat: -1, style, difficulty })}
           canAddBot={room?.hostId === net.playerId && !state.showdown}
           rebuyRule={room?.rebuy ?? null}
+          auth={auth}
+          onLogout={logout}
+          leaderboard={leaderboard}
+          leaderboardTotal={leaderboardTotal}
         />
       )}
       {screen === 'table' && !state && room && <div className="center-msg">正在连接牌桌…</div>}
