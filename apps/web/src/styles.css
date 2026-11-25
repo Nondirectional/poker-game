@@ -410,8 +410,21 @@ input.num {
 .board {
   display: flex;
   gap: 8px;
-  min-height: 76px;
+  min-height: 90px;
   align-items: center;
+}
+/* 公共牌：比手牌小一档、比原来稍大，保证花色清晰 */
+.board .card {
+  width: 72px;
+  height: 100px;
+  border-radius: 8px;
+  padding: 6px 4px 4px 6px;
+}
+.board .card .corner {
+  font-size: 17px;
+}
+.board .card .pip {
+  font-size: 40px;
 }
 .board-placeholder {
   color: rgba(255, 255, 255, 0.35);
