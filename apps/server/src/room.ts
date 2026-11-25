@@ -6,6 +6,7 @@ import { saveHand, upsertPlayer } from './db';
 import { addBuyin, recordHandResults } from './auth';
 import { decide, randomTableTalk, type DecisionContext, type BotPersona } from './bot';
 import { sanitizeSay } from './llm';
+import { UserFacingError } from './errors';
 
 type Send = (msg: ServerMsg) => void;
 
@@ -341,7 +342,7 @@ export class Room {
   join(playerId: string, name: string, avatar: string): RoomPlayer {
     const existing = this.findOccupant(playerId);
     if (existing) return existing.player;
-    if (this.occupantList().length + this.standing.length >= config.maxSeats) throw new Error('房间已满');
+    if (this.occupantList().length + this.standing.length >= config.maxSeats) throw new UserFacingError('房间已满');
     const p: RoomPlayer = { id: playerId, name, avatar, seat: -1, stack: 0, connected: true, isBot: false, style: null, difficulty: null, ready: false };
     this.standing.push({ player: p, send: null, userId: null, handStart: null });
     if (!this.hostId) this.hostId = playerId;
@@ -377,7 +378,7 @@ export class Room {
 
   attach(playerId: string, send: Send): void {
     const o = this.findOccupant(playerId);
-    if (!o) throw new Error('不在房间中');
+    if (!o) throw new UserFacingError('不在房间中');
     o.send = send;
     o.player.connected = true;
   }
@@ -408,16 +409,16 @@ export class Room {
   }
 
   sit(playerId: string, seat: number): number {
-    if (this.inProgress) throw new Error('手牌进行中，请稍后再入座');
+    if (this.inProgress) throw new UserFacingError('手牌进行中，请稍后再入座');
     const o = this.findOccupant(playerId);
-    if (!o) throw new Error('不在房间中');
-    if (this.seatOf(playerId) >= 0) throw new Error('已经入座');
+    if (!o) throw new UserFacingError('不在房间中');
+    if (this.seatOf(playerId) >= 0) throw new UserFacingError('已经入座');
     if (seat < 0) {
       seat = this.pickFreeSeat();
-      if (seat < 0) throw new Error('没有空座位');
+      if (seat < 0) throw new UserFacingError('没有空座位');
     }
-    if (seat >= config.maxSeats) throw new Error('座位不存在');
-    if (this.occupants[seat]) throw new Error('座位已有人');
+    if (seat >= config.maxSeats) throw new UserFacingError('座位不存在');
+    if (this.occupants[seat]) throw new UserFacingError('座位已有人');
     this.standing = this.standing.filter((x) => x !== o);
     o.player.seat = seat;
     o.player.stack = config.startingStack;
@@ -434,7 +435,7 @@ export class Room {
     const seat = this.seatOf(playerId);
     if (seat < 0) return;
     const o = this.occupants[seat]!;
-    if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束');
+    if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束');
     this.occupants[seat] = null;
     o.player.seat = -1;
     o.player.stack = 0;
@@ -448,7 +449,7 @@ export class Room {
   leave(playerId: string): void {
     const seat = this.seatOf(playerId);
     if (seat >= 0) {
-      if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束，暂不能离桌');
+      if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束，暂不能离桌');
       this.occupants[seat] = null;
     }
     this.standing = this.standing.filter((o) => o.player.id !== playerId);
@@ -466,22 +467,22 @@ export class Room {
    */
   rebuy(playerId: string, amount?: number): void {
     const seat = this.seatOf(playerId);
-    if (seat < 0) throw new Error('请先入座');
-    if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束');
+    if (seat < 0) throw new UserFacingError('请先入座');
+    if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束');
     const rule = this.rebuyRule();
     const o = this.occupants[seat]!;
-    if (o.player.stack >= rule.max) throw new Error(`筹码已达到上限 ${rule.max}`);
+    if (o.player.stack >= rule.max) throw new UserFacingError(`筹码已达到上限 ${rule.max}`);
     let n: number;
     if (amount === undefined || amount === null || amount <= 0) {
       n = rule.default;
     } else {
       n = Math.round(amount);
-      if (!Number.isFinite(n)) throw new Error('买入金额无效');
-      if (n < rule.min) throw new Error(`至少买入 ${rule.min}`);
+      if (!Number.isFinite(n)) throw new UserFacingError('买入金额无效');
+      if (n < rule.min) throw new UserFacingError(`至少买入 ${rule.min}`);
     }
     // 超过上限的部分自动截断，而不是报错：玩家想买 5000 但上限 6000、当前 2000 → 买 4000
     n = Math.min(n, rule.max - o.player.stack);
-    if (n < rule.min) throw new Error(`筹码已接近上限，至少买入 ${rule.min}`);
+    if (n < rule.min) throw new UserFacingError(`筹码已接近上限，至少买入 ${rule.min}`);
     o.player.stack += n;
     if (o.userId) addBuyin(o.userId, n);
     this.broadcast({ type: 'chat', from: 'system', fromName: '', text: `${o.player.name} 重新买入 ${n}，当前 ${o.player.stack}` });
@@ -492,13 +493,13 @@ export class Room {
   }
 
   addBot(seat: number, style: BotStyle, difficulty: BotDifficulty): RoomPlayer {
-    if (this.inProgress) throw new Error('手牌进行中');
+    if (this.inProgress) throw new UserFacingError('手牌进行中');
     if (seat < 0) {
       seat = this.pickFreeSeat();
-      if (seat < 0) throw new Error('没有空座位');
+      if (seat < 0) throw new UserFacingError('没有空座位');
     }
-    if (seat >= config.maxSeats) throw new Error('座位不存在');
-    if (this.occupants[seat]) throw new Error('座位已有人');
+    if (seat >= config.maxSeats) throw new UserFacingError('座位不存在');
+    if (this.occupants[seat]) throw new UserFacingError('座位已有人');
     const id = 'bot_' + randomCode(8);
     const names = BOT_NAMES[style];
     const usedNames = new Set(this.players().map((o) => o.name));
@@ -526,16 +527,16 @@ export class Room {
   removeBot(seat: number): void {
     const o = this.occupants[seat];
     if (!o || !o.player.isBot) return;
-    if (this.inProgress && this.hand!.playerAt(seat)) throw new Error('本手牌尚未结束');
+    if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束');
     this.occupants[seat] = null;
     this.broadcastRoom();
     this.reevaluateAutoStart();
   }
 
   setBlinds(playerId: string, sb: number, bb: number): void {
-    if (this.hostId !== playerId) throw new Error('只有房主可以设置盲注');
-    if (this.inProgress) throw new Error('手牌进行中');
-    if (!Number.isInteger(sb) || !Number.isInteger(bb) || sb <= 0 || bb <= 0 || sb > bb) throw new Error('盲注无效');
+    if (this.hostId !== playerId) throw new UserFacingError('只有房主可以设置盲注');
+    if (this.inProgress) throw new UserFacingError('手牌进行中');
+    if (!Number.isInteger(sb) || !Number.isInteger(bb) || sb <= 0 || bb <= 0 || sb > bb) throw new UserFacingError('盲注无效');
     this.sb = sb;
     this.bb = bb;
     this.broadcastRoom();
@@ -544,7 +545,7 @@ export class Room {
   /** 房主（或单人）开始一手 */
   startHand(playerId: string): void {
     if (this.inProgress) return;
-    if (this.hostId && this.hostId !== playerId) throw new Error('只有房主可以开始');
+    if (this.hostId && this.hostId !== playerId) throw new UserFacingError('只有房主可以开始');
     this.beginHand();
   }
 
@@ -600,7 +601,7 @@ export class Room {
 
   private beginHand(): void {
     const alive = this.alive();
-    if (alive.length < 2) throw new Error('至少需要 2 名有筹码的玩家');
+    if (alive.length < 2) throw new UserFacingError('至少需要 2 名有筹码的玩家');
     this.clearTimers();
     this.gen++;
     this.handNumber++;
@@ -762,14 +763,14 @@ export class Room {
 
   act(playerId: string, move: PlayerMove): void {
     const h = this.hand;
-    if (!h || h.isComplete) throw new Error('当前没有进行中的手牌');
+    if (!h || h.isComplete) throw new UserFacingError('当前没有进行中的手牌');
     const seat = this.seatOf(playerId);
-    if (seat < 0) throw new Error('你尚未入座');
+    if (seat < 0) throw new UserFacingError('你尚未入座');
     const cur = h.current;
-    if (!cur || h.seatOf(cur.id) !== seat) throw new Error('还没轮到你');
+    if (!cur || h.seatOf(cur.id) !== seat) throw new UserFacingError('还没轮到你');
     const legal = h.legalMoves(seat);
     const reason = illegalReason(move, legal);
-    if (reason) throw new Error(reason);
+    if (reason) throw new UserFacingError(reason);
     this.applyMove(seat, move, null, 'human');
   }
 

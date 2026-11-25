@@ -177,7 +177,13 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
           <button className="ghost small" onClick={() => setShowRoom(true)} type="button">
             房间信息
           </button>
-          <button className="ghost small" onClick={onLeave} type="button">
+          <button
+            className="ghost small"
+            onClick={onLeave}
+            type="button"
+            disabled={!!me?.inHand && !state.showdown}
+            title={me?.inHand && !state.showdown ? '本手牌尚未结束，摊牌后才能离开' : undefined}
+          >
             离开
           </button>
         </div>

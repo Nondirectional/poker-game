@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { db } from './db';
+import { UserFacingError } from './errors';
 
 /**
  * 极简账号系统：
@@ -51,15 +52,15 @@ export function validUsername(u: string): boolean {
 export function loginOrRegister(rawUsername: unknown, rawPassword: unknown, nick: string, avatar: string): { token: string; user: AuthUser } {
   const username = normalizeUsername(rawUsername);
   const password = typeof rawPassword === 'string' ? rawPassword : '';
-  if (!validUsername(username)) throw new Error('用户名需为 2–16 位字母、数字、下划线或中文');
-  if (password.length < MIN_PASS || password.length > MAX_PASS) throw new Error(`密码至少 ${MIN_PASS} 位`);
+  if (!validUsername(username)) throw new UserFacingError('用户名需为 2–16 位字母、数字、下划线或中文');
+  if (password.length < MIN_PASS || password.length > MAX_PASS) throw new UserFacingError(`密码至少 ${MIN_PASS} 位`);
   const row = db.prepare('SELECT id, username, pass_hash, salt FROM users WHERE username = ?').get(username) as
     | { id: string; pass_hash: string; salt: string }
     | undefined;
   if (row) {
     const expect = Buffer.from(row.pass_hash, 'hex');
     const actual = Buffer.from(hashPassword(row.salt, password), 'hex');
-    if (expect.length !== actual.length || !timingSafeEqual(expect, actual)) throw new Error('用户名或密码错误');
+    if (expect.length !== actual.length || !timingSafeEqual(expect, actual)) throw new UserFacingError('用户名或密码错误');
     // 昵称/头像以账号里保存的为准，不被本机游客设置覆盖（改名走 login+token 的 renameUser 路径）
     const prof = db.prepare('SELECT nick, avatar FROM users WHERE id = ?').get(row.id) as { nick: string; avatar: string };
     const token = userTokens.get(row.id) ?? randomBytes(24).toString('hex');

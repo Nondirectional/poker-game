@@ -6,6 +6,7 @@ import type { ClientMsg, ServerMsg } from '@poker/protocol';
 import { config, lanAddresses, llmEnabled } from './config';
 import { Room, randomCode } from './room';
 import { leaderboard, leaderboardCount, loginOrRegister, logout as authLogout, renameUser, userByToken, userProfile } from './auth';
+import { isUserFacing } from './errors';
 
 // ---------------------------------------------------------------------------
 // 会话
@@ -137,7 +138,8 @@ async function handle(session: Session, msg: ClientMsg): Promise<void> {
         send(session.ws, { type: 'auth_ok', token, user: userProfile(u.id) });
         if (session.room) pushLeaderboard(session.room);
       } catch (e) {
-        send(session.ws, { type: 'auth_fail', message: (e as Error).message });
+        // 登录失败用 auth_fail 而不是通用 error，前端区分展示
+        send(session.ws, { type: 'auth_fail', message: isUserFacing(e) ? e.message : '服务器内部错误' });
       }
       return;
     }
@@ -178,12 +180,7 @@ async function handle(session: Session, msg: ClientMsg): Promise<void> {
         session.room.leave(session.id);
         session.room = null;
       }
-      try {
-        room.join(session.id, session.name, session.avatar);
-      } catch (e) {
-        err(session, (e as Error).message);
-        return;
-      }
+      room.join(session.id, session.name, session.avatar);
       if (session.userId) room.bindUser(session.id, session.userId);
       room.attach(session.id, (m) => send(session.ws, m));
       session.room = room;
@@ -235,72 +232,47 @@ async function handle(session: Session, msg: ClientMsg): Promise<void> {
     }
     case 'sit': {
       if (!session.room) return err(session, '请先加入房间');
-      try {
-        session.room.sit(session.id, typeof msg.seat === 'number' ? msg.seat : -1);
-      } catch (e) {
-        err(session, (e as Error).message);
-      }
+      session.room.sit(session.id, typeof msg.seat === 'number' ? msg.seat : -1);
       return;
     }
     case 'stand_up': {
-      session.room?.standUp(session.id);
+      if (!session.room) return err(session, '请先加入房间');
+      session.room.standUp(session.id);
       return;
     }
     case 'leave_seat': {
-      session.room?.leave(session.id);
+      if (!session.room) return;
+      session.room.leave(session.id);
       session.room = null;
       return;
     }
     case 'rebuy': {
-      try {
-        session.room?.rebuy(session.id, typeof msg.amount === 'number' ? msg.amount : undefined);
-      } catch (e) {
-        err(session, (e as Error).message);
-      }
+      session.room?.rebuy(session.id, typeof msg.amount === 'number' ? msg.amount : undefined);
       return;
     }
     case 'act': {
-      try {
-        session.room?.act(session.id, msg.move);
-      } catch (e) {
-        err(session, (e as Error).message);
-      }
+      session.room?.act(session.id, msg.move);
       return;
     }
     case 'start_hand': {
-      try {
-        session.room?.startHand(session.id);
-      } catch (e) {
-        err(session, (e as Error).message);
-      }
+      session.room?.startHand(session.id);
       return;
     }
     case 'add_bot': {
-      try {
-        session.room?.addBot(typeof msg.seat === 'number' ? msg.seat : -1, msg.style ?? 'tag', msg.difficulty ?? 'normal');
-      } catch (e) {
-        err(session, (e as Error).message);
-      }
+      session.room?.addBot(typeof msg.seat === 'number' ? msg.seat : -1, msg.style ?? 'tag', msg.difficulty ?? 'normal');
       return;
     }
     case 'remove_bot': {
-      try {
-        session.room?.removeBot(msg.seat);
-      } catch (e) {
-        err(session, (e as Error).message);
-      }
+      session.room?.removeBot(msg.seat);
       return;
     }
     case 'set_blinds': {
-      try {
-        session.room?.setBlinds(session.id, msg.sb, msg.bb);
-      } catch (e) {
-        err(session, (e as Error).message);
-      }
+      session.room?.setBlinds(session.id, msg.sb, msg.bb);
       return;
     }
     case 'chat': {
-      session.room?.chat(session.id, String(msg.text ?? ''));
+      if (!session.room) return;
+      session.room.chat(session.id, String(msg.text ?? ''));
       return;
     }
     case 'ping': {
@@ -326,10 +298,16 @@ function onMessage(session: Session, raw: unknown): void {
     return;
   }
   void handle(session, msg).catch((e) => {
+    // 业务层用 UserFacingError 表达校验失败：消息原文回给客户端（toast），不当成程序 bug
+    if (isUserFacing(e)) {
+      err(session, e.message);
+      return;
+    }
     console.error('[ws] 处理消息出错:', e);
     err(session, '服务器内部错误');
   });
 }
+
 
 function onClose(session: Session): void {
   session.ws = null;
