@@ -691,6 +691,23 @@ input.num {
 .card.small .corner {
   font-size: 12px;
 }
+/* 玩家自己的手牌：放大一档，花色一眼可辨 */
+.card-row.lg .card {
+  width: 84px;
+  height: 118px;
+  border-radius: 9px;
+  padding: 7px 5px 5px 7px;
+}
+.card-row.lg .card .corner {
+  font-size: 20px;
+  gap: 2px;
+}
+.card-row.lg .card .corner .suit {
+  font-size: 0.9em;
+}
+.card-row.lg .card .pip {
+  font-size: 52px;
+}
 /* "10" 两个字符：收紧字距，避免小牌上溢出 */
 .card .rank {
   letter-spacing: -1px;

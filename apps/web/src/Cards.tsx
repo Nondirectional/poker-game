@@ -33,6 +33,8 @@ export function CardFace({ card, small, hidden, className, style }: { card: Card
 interface RowProps {
   cards: readonly (Card | null)[];
   small?: boolean;
+  /** 放大尺寸（用于玩家自己的手牌，花色更清晰） */
+  large?: boolean;
   /** 全部以牌背显示 */
   hidden?: boolean;
   /** 新一手发牌：播放入场动画（机器人牌背淡入，自己的牌飞入） */
@@ -45,10 +47,10 @@ interface RowProps {
   overlap?: boolean;
 }
 
-export function CardRow({ cards, small, hidden, dealing, animIn, reveal, overlap }: RowProps) {
+export function CardRow({ cards, small, large, hidden, dealing, animIn, reveal, overlap }: RowProps) {
   const animSet = animIn ? new Set(animIn) : null;
   return (
-    <div className={`card-row ${overlap ? 'overlap' : ''}`}>
+    <div className={`card-row ${large ? 'lg' : ''} ${overlap ? 'overlap' : ''}`}>
       {cards.map((c, i) => {
         const card = c ?? 'As';
         let cls = '';

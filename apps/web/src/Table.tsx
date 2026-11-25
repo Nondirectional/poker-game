@@ -309,7 +309,7 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
             <>
               <div className="my-cards" key={`turn-${state.handNumber}`}>
                 <div className="label">你的手牌</div>
-                {me.cards && <CardRow cards={me.cards} small dealing={dealing} />}
+                {me.cards && <CardRow cards={me.cards} large dealing={dealing} />}
               </div>
               <div className="buttons">
                 {toCall > 0 && !me.allIn && (
@@ -368,7 +368,7 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
           {!myTurn && me?.inHand && (
             <div className="my-cards idle" key={`idle-${state.handNumber}`}>
               <div className="label">你的手牌</div>
-              {me.cards && <CardRow cards={me.cards} small dealing={dealing} />}
+              {me.cards && <CardRow cards={me.cards} large dealing={dealing} />}
               <div className="waiting-text">
                 {state.actionSeat !== null && seats[state.actionSeat] ? `等待 ${seats[state.actionSeat]!.name} 行动…` : ''}
               </div>
