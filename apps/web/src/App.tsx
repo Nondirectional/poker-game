@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { GameState, PlayerMove, RoomState, ServerMsg } from '@poker/protocol';
+import type { BotDifficulty, BotStyle, GameState, PlayerMove, RoomState, ServerMsg } from '@poker/protocol';
 import { Net } from './net';
 import { Lobby } from './Lobby';
 import { RoomPanel } from './RoomPanel';
@@ -27,6 +27,9 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[] | null>(null);
   const [leaderboardTotal, setLeaderboardTotal] = useState(0);
+  const [lan, setLan] = useState<string[]>([]);
+  // 快速开局：创建房间 → 入座 → 补 3 个 AI（全部由 room_state 驱动，不依赖定时器）
+  const quickRef = useRef<{ active: boolean; sent: boolean }>({ active: false, sent: false });
 
   useEffect(() => {
     net.connect();
@@ -37,6 +40,10 @@ export default function App() {
       if (!s.connected) setAuthBusy(false);
     });
     // 大厅初始榜单（游客也可见）；之后每手结算由 WS leaderboard 推送增量
+    fetch('/api/info')
+      .then((r) => r.json())
+      .then((d: { lan?: string[] }) => setLan(d.lan ?? []))
+      .catch(() => {});
     fetch('/api/leaderboard')
       .then((r) => r.json())
       .then((d: { entries: LeaderboardEntry[]; total: number }) => {
@@ -49,6 +56,8 @@ export default function App() {
         case 'joined':
           setConnecting(false);
           setError(null);
+          // 快速开局：进房立刻入座（room_state 里只有已入座的人，不能等它）
+          if (quickRef.current.active) net.send({ type: 'sit', seat: -1 });
           break;
         case 'room_state':
           setRoom(msg.room);
@@ -105,6 +114,30 @@ export default function App() {
     return () => clearTimeout(t);
   }, [error]);
 
+  // 快速开局：房间状态每次推送时推进一小步
+  useEffect(() => {
+    const q = quickRef.current;
+    if (!q.active || !room) return;
+    const meP = room.players.find((p) => p.id === net.playerId);
+    if (!meP) return;
+    if (meP.seat === null || meP.seat < 0) {
+      net.send({ type: 'sit', seat: -1 });
+      return;
+    }
+    if (!q.sent) {
+      q.sent = true;
+      const picks: Array<[BotStyle, BotDifficulty]> = [
+        ['tag', 'normal'],
+        ['lag', 'normal'],
+        ['calling-station', 'hard'],
+      ];
+      for (const [style, difficulty] of picks.slice(room.players.filter((p) => p.isBot).length)) {
+        net.send({ type: 'add_bot', seat: -1, style, difficulty });
+      }
+    }
+    if (room.players.filter((p) => p.isBot).length >= 3) q.active = false;
+  }, [room, net]);
+
   const enter = (name: string, avatar: string, mode: 'create' | 'join', code?: string) => {
     setConnecting(true);
     setError(null);
@@ -113,6 +146,11 @@ export default function App() {
     const ok =
       mode === 'create' ? net.send({ type: 'create_room', name, avatar }) : net.send({ type: 'join_room', name, avatar, code: code ?? '' });
     if (!ok) setConnecting(false);
+  };
+
+  const quickStart = (name: string, avatar: string) => {
+    quickRef.current = { active: true, sent: false };
+    enter(name, avatar, 'create');
   };
 
   const sendAct = (move: PlayerMove) => net.send({ type: 'act', move });
@@ -153,8 +191,10 @@ export default function App() {
       {screen === 'lobby' && (
         <Lobby
           onDone={enter}
+          onQuickStart={quickStart}
           error={error}
-          connecting={connecting || status === 'connecting'}
+          connecting={connecting}
+          status={status}
           auth={auth}
           authError={authError}
           authBusy={authBusy}
@@ -169,6 +209,7 @@ export default function App() {
         <RoomPanel
           room={room}
           me={net.playerId ?? ''}
+          lan={lan}
           onSit={(seat) => net.send({ type: 'sit', seat })}
           onStandUp={() => net.send({ type: 'stand_up' })}
           onAddBot={(seat, style, difficulty) => net.send({ type: 'add_bot', seat, style, difficulty })}

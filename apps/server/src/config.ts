@@ -90,5 +90,12 @@ export function lanAddresses(): string[] {
       if (ni.family === 'IPv4' && !ni.internal) out.push(ni.address);
     }
   }
-  return out;
+  // 家用路由常见的 192.168.x 排前面，虚拟机 / VPN 的网段排后面
+  const score = (ip: string): number => {
+    if (ip.startsWith('192.168.')) return 0;
+    if (ip.startsWith('10.0.') || ip.startsWith('10.1.')) return 1;
+    if (ip.startsWith('172.')) return 2;
+    return 3;
+  };
+  return out.sort((a, b) => score(a) - score(b));
 }

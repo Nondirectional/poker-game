@@ -6,8 +6,10 @@ import type { LeaderboardEntry } from '@poker/protocol';
 
 interface Props {
   onDone: (name: string, avatar: string, mode: 'create' | 'join', code?: string) => void;
+  onQuickStart: (name: string, avatar: string) => void;
   error: string | null;
   connecting: boolean;
+  status: 'connecting' | 'online' | 'offline';
   auth: AuthState | null;
   authError: string | null;
   authBusy: boolean;
@@ -18,19 +20,42 @@ interface Props {
   leaderboardTotal: number;
 }
 
-export function Lobby({ onDone, error, connecting, auth, authError, authBusy, onLogin, onLogout, onProfileChange, leaderboard, leaderboardTotal }: Props) {
+export function Lobby({
+  onDone,
+  onQuickStart,
+  error,
+  connecting,
+  status,
+  auth,
+  authError,
+  authBusy,
+  onLogin,
+  onLogout,
+  onProfileChange,
+  leaderboard,
+  leaderboardTotal,
+}: Props) {
   const [name, setName] = useState(localStorage.getItem('poker.name') ?? '');
   const [avatar, setAvatar] = useState(localStorage.getItem('poker.avatar') ?? '🃏');
   const [code, setCode] = useState('');
   const [mode, setMode] = useState<'create' | 'join'>('create');
+  const [pickAvatar, setPickAvatar] = useState(false);
   const [showLb, setShowLb] = useState(false);
-  // 已登录时的昵称草稿：失焦才提交，避免每敲一个字就发一次 WS
+  // 已登录时的昵称草稿：停止输入 800ms / Enter / 失焦才提交，避免每敲一个字就发一次 WS
   const [nickEdit, setNickEdit] = useState(auth?.nick ?? '');
   useEffect(() => setNickEdit(auth?.nick ?? ''), [auth?.nick]);
   const nickTimer = useRef<number | null>(null);
-  useEffect(() => () => { if (nickTimer.current !== null) window.clearTimeout(nickTimer.current); }, []);
+  useEffect(
+    () => () => {
+      if (nickTimer.current !== null) window.clearTimeout(nickTimer.current);
+    },
+    [],
+  );
 
-  /** 提交昵称修改（Enter / 失焦 / 停止输入 800ms 三处触发） */
+  const nick = auth?.nick ?? name.trim().slice(0, 12) ?? '玩家';
+  const avatarNow = auth?.avatar ?? avatar;
+
+  /** 提交昵称修改 */
   const commitNick = (raw: string) => {
     if (nickTimer.current !== null) {
       window.clearTimeout(nickTimer.current);
@@ -43,107 +68,175 @@ export function Lobby({ onDone, error, connecting, auth, authError, authBusy, on
   };
 
   const submit = (m: 'create' | 'join') => {
-    const n = auth?.nick ?? name.trim().slice(0, 12) ?? '玩家';
-    const av = auth?.avatar ?? avatar;
-    localStorage.setItem('poker.name', n);
-    localStorage.setItem('poker.avatar', av);
-    onDone(n, av, m, code.trim().toUpperCase());
+    localStorage.setItem('poker.name', nick);
+    localStorage.setItem('poker.avatar', avatarNow);
+    onDone(nick, avatarNow, m, code.trim().toUpperCase());
   };
+
+  const quick = () => {
+    localStorage.setItem('poker.name', nick);
+    localStorage.setItem('poker.avatar', avatarNow);
+    onQuickStart(nick, avatarNow);
+  };
+
+  const disabled = connecting || status !== 'online';
 
   return (
     <div className="lobby">
-      <div className="lobby-card">
-        <div className="logo">
-          <span className="logo-icon">♠</span>
-          <h1>德州扑克</h1>
-          <p className="sub">局域网联机 · 单人对战 AI</p>
-        </div>
-
-        <AuthPanel auth={auth} error={authError} busy={authBusy} onLogin={onLogin} onLogout={onLogout} />
-
-        <label className="field">
-          <span>{auth ? '昵称（同步到账号）' : '昵称'}</span>
-          <input
-            value={auth ? nickEdit : name}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (!auth) return setName(v);
-              setNickEdit(v);
-              if (nickTimer.current !== null) window.clearTimeout(nickTimer.current);
-              nickTimer.current = window.setTimeout(() => commitNick(v), 800);
-            }}
-            onBlur={(e) => commitNick(e.target.value)}
-            maxLength={12}
-            placeholder="你的昵称"
-            onKeyDown={(e) => {
-              if (e.key !== 'Enter') return;
-              if (auth) commitNick(e.currentTarget.value);
-              else submit(mode);
-            }}
-          />
-        </label>
-
-        {!auth && (
-          <div className="field">
-            <span>头像</span>
-            <div className="avatar-grid">
-              {AVATARS.map((a) => (
-                <button key={a} className={`avatar ${a === avatar ? 'sel' : ''}`} onClick={() => setAvatar(a)} type="button">
-                  {a}
-                </button>
-              ))}
-            </div>
+      <header className="lobby-top">
+        <div className="brand-lg">
+          <span className="brand-icon">♠</span>
+          <div>
+            <h1>德州扑克</h1>
+            <p>局域网联机 · 单人对战 AI</p>
           </div>
-        )}
-        {auth && (
-          <div className="field">
-            <span>头像（点击即同步到账号）</span>
-            <div className="avatar-grid">
-              {AVATARS.map((a) => (
-                <button key={a} className={`avatar ${a === auth.avatar ? 'sel' : ''}`} onClick={() => onProfileChange({ avatar: a })} type="button">
-                  {a}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <div className="tabs">
-          <button className={mode === 'create' ? 'tab sel' : 'tab'} onClick={() => setMode('create')} type="button">
-            创建房间
-          </button>
-          <button className={mode === 'join' ? 'tab sel' : 'tab'} onClick={() => setMode('join')} type="button">
-            输入房间码
-          </button>
         </div>
-
-        {mode === 'join' && (
-          <label className="field">
-            <span>房间码</span>
-            <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} maxLength={6} placeholder="6 位房间码" className="code-input" onKeyDown={(e) => e.key === 'Enter' && submit('join')} />
-          </label>
-        )}
-
-        <button className="primary" onClick={() => submit(mode)} disabled={connecting} type="button">
-          {connecting ? '连接中…' : mode === 'create' ? '创建房间' : '加入房间'}
-        </button>
-        {error && <div className="error">{error}</div>}
-        <div className="lobby-links">
+        <div className="lobby-top-right">
+          <span className={`conn ${status}`}>
+            <i />
+            {status === 'online' ? '已连接' : status === 'connecting' ? '连接中…' : '未连接'}
+          </span>
           <button className="ghost small" onClick={() => setShowLb(true)} type="button">
             🏆 排行榜
           </button>
         </div>
-        <p className="hint">单人玩：创建房间后添加机器人即可。朋友联机：把房间码或本机局域网地址分享给朋友。登录后战绩会记入排行榜。</p>
-        {showLb && (
-          <Leaderboard
-            entries={leaderboard ?? []}
-            total={leaderboardTotal}
-            loggedIn={!!auth}
-            onClose={() => setShowLb(false)}
-            onLogin={() => setShowLb(false)}
-          />
-        )}
+      </header>
+
+      <div className="lobby-grid">
+        {/* ---------- 左：账号与身份 ---------- */}
+        <section className="panel">
+          <h3 className="panel-title">
+            账号 <span className="panel-sub">{auth ? '战绩已同步' : '可选，登录后计入排行榜'}</span>
+          </h3>
+          <AuthPanel auth={auth} error={authError} busy={authBusy} onLogin={onLogin} onLogout={onLogout} />
+
+          <div className="identity">
+            <button className="id-avatar" onClick={() => setPickAvatar((v) => !v)} type="button" title="点击更换头像">
+              <span>{avatarNow}</span>
+              <i>换</i>
+            </button>
+            <div className="id-fields">
+              <label className="id-nick">
+                <span>昵称</span>
+                <input
+                  value={auth ? nickEdit : name}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (!auth) return setName(v);
+                    setNickEdit(v);
+                    if (nickTimer.current !== null) window.clearTimeout(nickTimer.current);
+                    nickTimer.current = window.setTimeout(() => commitNick(v), 800);
+                  }}
+                  onBlur={(e) => commitNick(e.target.value)}
+                  maxLength={12}
+                  placeholder="牌桌上显示的名字"
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    if (auth) commitNick(e.currentTarget.value);
+                    else submit(mode);
+                  }}
+                />
+              </label>
+              <div className="id-tip">
+                {auth ? `头像与昵称会同步到账号 @${auth.username}` : '未登录时只保存在本机'}
+              </div>
+            </div>
+          </div>
+
+          {pickAvatar && (
+            <div className="avatar-wrap">
+              <div className="avatar-grid">
+                {AVATARS.map((a) => (
+                  <button
+                    key={a}
+                    className={`avatar ${a === avatarNow ? 'sel' : ''}`}
+                    onClick={() => {
+                      if (auth) onProfileChange({ avatar: a });
+                      else setAvatar(a);
+                      localStorage.setItem('poker.avatar', a);
+                      setPickAvatar(false);
+                    }}
+                    type="button"
+                  >
+                    {a}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* ---------- 右：开局 ---------- */}
+        <section className="panel">
+          <h3 className="panel-title">
+            开始游戏 <span className="panel-sub">单人 / 联机</span>
+          </h3>
+
+          <button className="quick-start" onClick={quick} disabled={disabled} type="button">
+            <span className="qs-icon">⚡</span>
+            <span className="qs-text">
+              <b>快速开局</b>
+              <em>创建房间并加入 3 个不同性格的 AI，立即开打</em>
+            </span>
+          </button>
+
+          <div className="or">
+            <span>或者和朋友一起</span>
+          </div>
+
+          <div className="seg">
+            <button className={`seg-btn ${mode === 'create' ? 'sel' : ''}`} onClick={() => setMode('create')} type="button">
+              创建房间
+            </button>
+            <button className={`seg-btn ${mode === 'join' ? 'sel' : ''}`} onClick={() => setMode('join')} type="button">
+              加入房间
+            </button>
+          </div>
+
+          {mode === 'join' ? (
+            <label className="code-field">
+              <span>房间码</span>
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
+                maxLength={6}
+                placeholder="XXXXXX"
+                className="code-input"
+                autoFocus
+                onKeyDown={(e) => e.key === 'Enter' && code.length >= 4 && submit('join')}
+              />
+            </label>
+          ) : (
+            <p className="panel-note">
+              创建后会得到一个 6 位房间码，把房间码和本机局域网地址发给朋友即可同桌。
+              <br />
+              一个人玩就添加几个 AI 对手。
+            </p>
+          )}
+
+          <button
+            className="primary wide"
+            onClick={() => submit(mode)}
+            disabled={disabled || (mode === 'join' && code.length < 4)}
+            type="button"
+          >
+            {connecting ? '连接中…' : mode === 'create' ? '创建房间' : '进入房间'}
+          </button>
+
+          {error && <div className="error">{error}</div>}
+          <p className="hint">登录后每手牌的输赢都会累计到排行榜；游客对局不计战绩。</p>
+        </section>
       </div>
+
+      {showLb && (
+        <Leaderboard
+          entries={leaderboard ?? []}
+          total={leaderboardTotal}
+          loggedIn={!!auth}
+          onClose={() => setShowLb(false)}
+          onLogin={() => setShowLb(false)}
+        />
+      )}
     </div>
   );
 }

@@ -353,6 +353,12 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
     res.end(JSON.stringify({ ok: true, rooms: rooms.size, sessions: sessions.size, llm: llmEnabled() }));
     return;
   }
+  // 给前端展示“怎么把房间地址分享给朋友”用
+  if (urlPath === '/api/info') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ port: PORT, lan: lanAddresses(), maxSeats: config.maxSeats, startingStack: config.startingStack }));
+    return;
+  }
   let filePath = normalize(join(WEB_DIST, urlPath));
   if (!filePath.startsWith(WEB_DIST)) {
     res.writeHead(403);

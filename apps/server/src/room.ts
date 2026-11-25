@@ -518,9 +518,18 @@ export class Room {
     const usedAvatars = new Set(this.players().map((o) => o.avatar));
     const freeNames = names.filter((n) => !usedNames.has(n));
     const freeAvatars = BOT_AVATARS.filter((a) => !usedAvatars.has(a));
+    // 同性格的名字池只有 3 个，座位多时用「名字 2」「名字 3」兜底，避免重名
+    const pickName = (): string => {
+      if (freeNames.length) return freeNames[Math.floor(Math.random() * freeNames.length)]!;
+      for (let round = 2; round < 40; round++) {
+        const cand = names.map((n) => `${n} ${round}`).filter((n) => !usedNames.has(n));
+        if (cand.length) return cand[Math.floor(Math.random() * cand.length)]!;
+      }
+      return `${names[0] ?? '机器人'} ${randomCode(2)}`;
+    };
     const p: RoomPlayer = {
       id,
-      name: (freeNames.length ? freeNames : names)[Math.floor(Math.random() * (freeNames.length || names.length))]!,
+      name: pickName(),
       avatar: (freeAvatars.length ? freeAvatars : BOT_AVATARS)[Math.floor(Math.random() * (freeAvatars.length || BOT_AVATARS.length))]!,
       seat,
       stack: config.startingStack,
