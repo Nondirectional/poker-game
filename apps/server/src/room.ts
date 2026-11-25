@@ -832,6 +832,7 @@ export class Room {
         console.warn('[room] 记录账号战绩失败:', (e as Error).message);
       }
     }
+    this.botsRebuy();
     saveHand({
       roomCode: this.code,
       handNumber: this.handNumber,
@@ -858,6 +859,23 @@ export class Room {
     }
     // 摊牌后多停留几秒让玩家看清结果，再自动开始下一手
     this.maybeAutoStart(h.showdown ? 6000 : 2500);
+  }
+
+  /**
+   * 机器人自动补码：筹码不足一个大盲的机器人，在下一手开始前补回到起始筹码。
+   * 机器人不会像真人那样主动点「重新买入」，不补的话几张牌之后就全员弃权、牌局无法继续。
+   * 机器人的买入不计入排行榜（排行榜只统计登录的真人）。
+   */
+  private botsRebuy(): void {
+    const target = Math.min(Math.max(config.startingStack, this.bb), this.rebuyRule().max);
+    for (const o of this.occupantList()) {
+      if (!o.player.isBot) continue;
+      if (o.player.stack >= this.bb) continue;
+      const n = target - o.player.stack;
+      if (n <= 0) continue;
+      o.player.stack += n;
+      this.broadcast({ type: 'chat', from: 'system', fromName: '', text: `${o.player.name} 筹码不足，自动补码 ${n}，当前 ${o.player.stack}` });
+    }
   }
 
   maybeCleanup(): void {
