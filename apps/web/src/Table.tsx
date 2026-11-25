@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Card, GameState, PlayerMove, RebuyRule, Seat } from '@poker/protocol';
 import { BOT_STYLE_LABEL, SEAT_ANGLES, pickFreeSeat, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
@@ -92,7 +92,6 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
   const [raiseTo, setRaiseTo] = useState(minTo);
   useEffect(() => setRaiseTo(minTo), [minTo, state.street, state.handNumber]);
 
-  const [chatText, setChatText] = useState('');
   const [showRoom, setShowRoom] = useState(false);
   const [showLb, setShowLb] = useState(false);
 
@@ -260,31 +259,7 @@ export function Table({ state, chat, log, onAct, onChat, onReady, onLeave, onReb
       </div>
 
       <div className="bottom">
-        <div className="chat">
-          <div className="chat-list">
-            {chat.slice(-8).map((c, i) => (
-              <div key={i} className="chat-line">
-                <b>{c.fromName}</b> {c.text}
-              </div>
-            ))}
-            {chat.length === 0 && <div className="chat-line dim">牌桌聊天…</div>}
-          </div>
-          <form
-            className="chat-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (chatText.trim()) {
-                onChat(chatText);
-                setChatText('');
-              }
-            }}
-          >
-            <input value={chatText} onChange={(e) => setChatText(e.target.value)} maxLength={120} placeholder="说点什么…" />
-            <button type="submit" className="mini">
-              发送
-            </button>
-          </form>
-        </div>
+        <ChatBox chat={chat} onChat={onChat} />
 
         <div className={`action-panel ${myTurn ? 'active' : ''}`}>
           {!me?.inHand && me?.playerId && (
@@ -534,3 +509,135 @@ function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealin
 }
 
 const hiddenPair: [Card, Card] = ['As', 'As'];
+
+type ChatMsg = { fromName: string; text: string; isSystem?: boolean };
+const STICK_THRESHOLD = 24; // 距底部小于此值视为"贴底"，新消息自动跟随
+
+/**
+ * 聊天框：
+ * - 用户在底部时，新消息自动滚到底
+ * - 用户往上翻看历史时，新消息不抢滚动条，改为显示"↓ N 条新消息"浮标，点击才回到底部
+ * - 自己发消息后总是回到底部
+ */
+function ChatBox({ chat, onChat }: { chat: ChatMsg[]; onChat: (text: string) => void }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true); // 是否贴底（用 ref 而不是 state：滚动事件很频繁）
+  const [unread, setUnread] = useState(0);
+  const [text, setText] = useState('');
+
+  const isAtBottom = () => {
+    const el = listRef.current;
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_THRESHOLD;
+  };
+  const scrollToBottom = (smooth = false) => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  };
+
+  /**
+   * 只有"用户手势"才能改变贴底状态；程序自己 scrollTo 引起的 scroll 事件直接忽略。
+   * 不能在 onScroll 里单纯按位置判定：内容变化时浏览器可能补偿 scrollTop（scroll anchoring），
+   * 那次被动滚动恰好落在底部阈值内，就会把正在往上翻的用户重新拽到底——即"抢滚动条"。
+   */
+  const programmaticTopRef = useRef(-1);
+  const onScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    // 程序滚动：scrollToBottom 设定了目标位置，到达（或越过）后即视为完成，清理标记
+    if (programmaticTopRef.current >= 0) {
+      if (Math.abs(el.scrollTop - programmaticTopRef.current) < 2 || el.scrollTop > programmaticTopRef.current) {
+        programmaticTopRef.current = -1;
+      }
+      return;
+    }
+    if (el.scrollHeight <= el.clientHeight + 1) {
+      stickRef.current = true;
+      setUnread(0);
+      return;
+    }
+    if (isAtBottom()) {
+      stickRef.current = true;
+      setUnread(0);
+    } else {
+      stickRef.current = false;
+    }
+  };
+  // 手势开始就立刻按当前位置判定一次（不等 scroll 事件），保证滚轮一动手就脱离贴底
+  const onUserGesture = () => {
+    if (programmaticTopRef.current >= 0) return;
+    const el = listRef.current;
+    if (!el) return;
+    if (el.scrollHeight <= el.clientHeight + 1) return;
+    if (isAtBottom()) return; // 还在底部，等真正滚动后再判定
+    stickRef.current = false;
+  };
+
+  // 新消息到达：在浏览器绘制前同步滚动，避免闪一下旧位置
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (stickRef.current) {
+      if (el) programmaticTopRef.current = Math.max(0, el.scrollHeight - el.clientHeight);
+      scrollToBottom(false);
+    } else {
+      // 保持阅读位置：记录旧 scrollTop，布局变化后恢复（CSS 已关掉 overflow-anchor，这里是双保险）
+      if (el) {
+        const prev = el.scrollTop;
+        requestAnimationFrame(() => {
+          if (listRef.current && !stickRef.current) listRef.current.scrollTop = prev;
+        });
+      }
+      setUnread((n) => n + 1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat]);
+
+  useLayoutEffect(() => {
+    scrollToBottom(false);
+  }, []);
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const t = text.trim();
+    if (!t) return;
+    onChat(t);
+    setText('');
+    // 自己发消息 → 回贴底；消息从服务端回显时 useLayoutEffect([chat]) 会滚到底，这里不额外安排滚动
+    // （若在此处 rAF 平滑滚动，用户在手势窗口内往上翻会被拽回底部）
+    stickRef.current = true;
+    setUnread(0);
+  };
+
+  return (
+    <div className="chat">
+      <div
+        className="chat-list"
+        ref={listRef}
+        onScroll={onScroll}
+        onWheel={onUserGesture}
+        onTouchStart={onUserGesture}
+        onTouchMove={onUserGesture}
+        onKeyDown={onUserGesture}
+      >
+        {chat.map((c, i) => (
+          <div key={i} className="chat-line">
+            <b>{c.fromName}</b> {c.text}
+          </div>
+        ))}
+        {chat.length === 0 && <div className="chat-line dim">牌桌聊天…</div>}
+      </div>
+      {unread > 0 && (
+        <button type="button" className="chat-new" onClick={() => { stickRef.current = true; setUnread(0); scrollToBottom(true); }}>
+          ↓ {unread} 条新消息
+        </button>
+      )}
+      <form className="chat-form" onSubmit={submit}>
+        <input value={text} onChange={(e) => setText(e.target.value)} maxLength={120} placeholder="说点什么…" />
+        <button type="submit" className="mini">
+          发送
+        </button>
+      </form>
+    </div>
+  );
+}
