@@ -136,29 +136,32 @@ export function flyChips(container: Element, to: Element | Point | null, from: E
   }
 }
 
-/** 数字滚动：target 变化时从上一个值平滑过渡到新值 */
+/** 数字滚动：target 变化时从"当前显示值"平滑过渡到新值（被打断时从真实位置续上） */
 export function useCountUp(target: number, duration = 650): number {
   const [value, setValue] = useState(target);
-  const fromRef = useRef(target);
+  const shownRef = useRef(target);
+  const rafRef = useRef(0);
+
   useEffect(() => {
-    const from = fromRef.current;
+    const from = shownRef.current;
     if (from === target) return;
-    const start = performance.now();
-    let raf = 0;
+    const t0 = performance.now();
     const tick = (now: number) => {
-      const t = Math.min(1, (now - start) / duration);
+      const t = Math.min(1, (now - t0) / duration);
       const eased = 1 - Math.pow(1 - t, 3);
       const v = Math.round(from + (target - from) * eased);
+      shownRef.current = v;
       setValue(v);
-      if (t < 1) raf = requestAnimationFrame(tick);
-      else fromRef.current = target;
+      if (t < 1) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        shownRef.current = target;
+      }
     };
-    raf = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(raf);
-      fromRef.current = value;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafRef.current);
   }, [target, duration]);
+
   return value;
 }
