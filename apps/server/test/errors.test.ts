@@ -22,7 +22,11 @@ describe('业务错误与内部错误的分流', () => {
   room.join('you', '你', '🐱');
   room.sit('me', 0);
   room.sit('you', 1);
-  room.startHand('me');
+  room.attach('me', () => {});
+  room.attach('you', () => {});
+  // 两位真人都点了准备，才会开始这一手
+  room.ready('me');
+  room.ready('you');
   // 此时手牌进行中，me 在局内
 
   it('手牌未结束时站起 → 用户可见的中文提示，而不是"服务器内部错误"', () => {

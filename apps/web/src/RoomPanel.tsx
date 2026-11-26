@@ -162,6 +162,7 @@ export function RoomPanel({ room, me, lan, onSit, onStandUp, onAddBot, onRemoveB
                         <div className="slot-name">
                           {p.name}
                           {mine && <span className="tag me">你</span>}
+                          {!p.isBot && p.ready && <span className="tag ready">已准备</span>}
                           {!p.isBot && room.hostId === p.id && <span className="tag host">房主</span>}
                           {!p.isBot && !p.connected && <span className="tag off">离线</span>}
                         </div>
@@ -188,14 +189,13 @@ export function RoomPanel({ room, me, lan, onSit, onStandUp, onAddBot, onRemoveB
                   <div className="slot-empty">
                     <span className="empty-text">空座</span>
                     <div className="empty-btns">
-                      <button className="mini" onClick={() => onSit(i)} disabled={!!seated || locked} type="button">
+                      <button className="mini" onClick={() => onSit(i)} disabled={!!seated} type="button">
                         入座
                       </button>
                       {isHost && (
                         <button
                           className="mini add-bot"
                           onClick={() => onAddBot(i, style, diff)}
-                          disabled={locked}
                           type="button"
                           title={`添加 ${BOT_STYLE_LABEL[style]} / ${BOT_DIFFICULTY_LABEL[diff]} 机器人`}
                         >
@@ -238,7 +238,7 @@ export function RoomPanel({ room, me, lan, onSit, onStandUp, onAddBot, onRemoveB
             </div>
             <div className="host-row">
               <span className="host-label">快捷</span>
-              <button className="mini" onClick={fillSeats} disabled={locked || emptySeats.length === 0} type="button">
+              <button className="mini" onClick={fillSeats} disabled={emptySeats.length === 0} type="button">
                 {emptySeats.length > 0 ? `填满空位（${emptySeats.length}）` : '座位已满'}
               </button>
               <button className="mini ghost" onClick={clearBots} disabled={locked || bots.length === 0} type="button">
@@ -277,20 +277,20 @@ export function RoomPanel({ room, me, lan, onSit, onStandUp, onAddBot, onRemoveB
         {/* ---------- 主操作 ---------- */}
         <div className="room-actions">
           {!seated ? (
-            <button className="primary lg" onClick={() => onSit(-1)} disabled={locked || emptySeats.length === 0} type="button">
+            <button className="primary lg" onClick={() => onSit(-1)} disabled={emptySeats.length === 0} type="button">
               {emptySeats.length === 0 ? '座位已满' : `入座 · 买入 ${room.startingStack}`}
             </button>
           ) : alive.length >= 2 ? (
-            <button className="primary lg" onClick={onStart} disabled={locked} type="button">
-              {locked ? '牌局进行中…' : '开始下一手'}
+            <button className="primary lg" onClick={onStart} type="button">
+              准备 / 开始下一手
             </button>
           ) : (
-            <button className="primary lg" onClick={fillSeats} disabled={locked} type="button">
+            <button className="primary lg" onClick={fillSeats} type="button">
               添加 AI 对手
             </button>
           )}
           <span className="room-note">
-            {seated ? '入座后 AI 会自动开始牌局' : '入座才能开始牌局'} · 朋友输入房间码 {room.code} 即可加入
+            入座的真人都点「准备」才开始下一手 · 朋友随时可入座，下一手一起玩 · 房间码 {room.code}
           </span>
         </div>
       </div>

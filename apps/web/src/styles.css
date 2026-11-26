@@ -786,6 +786,10 @@ button.room-code i {
   color: var(--gold);
   background: rgba(245, 196, 81, 0.16);
 }
+.tag.ready {
+  color: #69d89d;
+  background: rgba(42, 157, 111, 0.18);
+}
 .tag.off {
   color: #ff8a80;
   background: rgba(224, 82, 77, 0.16);

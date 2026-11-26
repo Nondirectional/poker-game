@@ -160,7 +160,12 @@ export default function App() {
         net.send({ type: 'add_bot', seat: -1, style, difficulty });
       }
     }
-    if (room.players.filter((p) => p.isBot).length >= 3) q.active = false;
+    const bots = room.players.filter((p) => p.isBot).length;
+    if (bots >= 3) {
+      // 快速开局最后一步：替玩家点「准备」，立刻发牌
+      if (!meP.ready) net.send({ type: 'start_hand' });
+      q.active = false;
+    }
   }, [room, net]);
 
   const enter = (name: string, avatar: string, mode: 'create' | 'join', code?: string) => {
@@ -210,6 +215,12 @@ export default function App() {
   const me = room?.players.find((p) => p.id === net.playerId);
   const seated = !!me && me.seat !== null && me.seat >= 0;
   const screen: Screen = !room ? 'lobby' : !seated ? 'room' : 'table';
+  // 准备制开局：还差哪些入座的在线真人没点「准备」
+  const waitingFor =
+    room?.players
+      .filter((p) => !p.isBot && p.id !== net.playerId && p.seat !== null && p.seat >= 0 && p.connected && p.stack > 0 && !p.ready)
+      .map((p) => p.name) ?? [];
+  const meReady = !!me?.ready;
 
   return (
     <>
@@ -259,6 +270,8 @@ export default function App() {
           onAct={sendAct}
           onChat={sendChat}
           onReady={() => net.send({ type: 'start_hand' })}
+          meReady={meReady}
+          waitingFor={waitingFor}
           onLeave={() => {
             net.send({ type: 'stand_up' });
           }}

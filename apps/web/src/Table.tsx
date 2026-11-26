@@ -16,6 +16,10 @@ interface Props {
   onAct: (move: PlayerMove) => void;
   onChat: (text: string) => void;
   onReady: () => void;
+  /** 我是否已点「准备」；未开始前由 room_state 驱动 */
+  meReady: boolean;
+  /** 还没点「准备」的入座在线真人名字（不含自己） */
+  waitingFor: string[];
   onLeave: () => void;
   onRebuy: (amount?: number) => void;
   onOpenRoom: () => void;
@@ -137,7 +141,7 @@ function RebuyPanel({ me, rule, onRebuy }: { me: Seat; rule: RebuyRule | null; o
   );
 }
 
-export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule, auth, onLogout, leaderboard, leaderboardTotal }: Props) {
+export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meReady, waitingFor, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule, auth, onLogout, leaderboard, leaderboardTotal }: Props) {
   const me = state.seats.find((s) => s.isYou);
   // "+ 机器人"只显示在推荐的空位上（与已占座位角度差最大），避免相邻座位块互相遮挡
   const botSeat = canAddBot && state.handNumber === 0 ? pickFreeSeat((i) => !!state.seats.find((s) => s.index === i)?.playerId, state.seats.length) : -1;
@@ -359,6 +363,10 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, onLea
                     补码 {rebuyRule?.default ?? ''}
                   </button>
                 </>
+              ) : meReady ? (
+                <span className="waiting-text">
+                  已准备{waitingFor.length > 0 ? `，等待 ${waitingFor.join('、')} 点「准备」…` : '，等待其他玩家加入或准备…'}
+                </span>
               ) : (
                 <button className="primary" onClick={onReady} type="button">
                   准备 / 开始下一手

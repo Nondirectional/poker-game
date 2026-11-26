@@ -79,10 +79,11 @@ describe('账号系统', () => {
     room.join('me', '我', '🃏');
     room.bindUser('me', 'fake-user');
     room.sit('me', 0);
+    room.attach('me', () => {});
     room.addBot(1, 'tag', 'easy');
     // 让 "me" 直接赢一手：手动构造一局太复杂，这里只验证 handStart 被记录与清空
     const occ = (room as unknown as { occupants: ({ handStart: number | null; userId: string | null } | null)[] }).occupants;
-    room.startHand('me');
+    room.ready('me');
     expect(occ[0]!.handStart).toBe(2000);
     expect(occ[1]!.handStart).toBe(2000);
     expect(occ[1]!.userId).toBeNull();

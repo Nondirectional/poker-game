@@ -27,7 +27,7 @@ describe('聊天框只允许真人发言', () => {
       if (m.type === 'chat') chats.push(`${m.fromName}: ${m.text}`);
     });
 
-    room.startHand('owner');
+    room.ready('owner');
 
     return new Promise<void>((resolve, reject) => {
       const started = Date.now();

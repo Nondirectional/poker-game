@@ -135,7 +135,8 @@ export class Room {
   private bb = 20;
   private actionTimer: NodeJS.Timeout | null = null;
   private botTimer: NodeJS.Timeout | null = null;
-  private autoStartTimer: NodeJS.Timeout | null = null;
+  /** 一手结束后「所有人已准备」时延迟几秒开下一手，让玩家看清摊牌结果 */
+  private nextHandTimer: NodeJS.Timeout | null = null;
   private turnDeadline = 0;
   private gen = 0;
   private lastResult: ShowdownInfo | null = null;
@@ -410,7 +411,6 @@ export class Room {
         this.actionTimer = setTimeout(() => this.onTimeout(s), Math.max(0, this.turnDeadline - Date.now()));
       }
       this.broadcastRoom();
-      this.reevaluateAutoStart();
     }
     this.maybeCleanup();
   }
@@ -421,7 +421,7 @@ export class Room {
   }
 
   sit(playerId: string, seat: number): number {
-    if (this.inProgress) throw new UserFacingError('手牌进行中，请稍后再入座');
+    // 手牌进行中也允许入座：先坐下看这一手，下一手自动发牌给你
     const o = this.findOccupant(playerId);
     if (!o) throw new UserFacingError('不在房间中');
     if (this.seatOf(playerId) >= 0) throw new UserFacingError('已经入座');
@@ -438,7 +438,8 @@ export class Room {
     upsertPlayer(o.player.id, o.player.name, o.player.avatar);
     if (o.userId) addBuyin(o.userId, config.startingStack);
     this.broadcastRoom();
-    this.maybeAutoStart();
+    // 中途入座的玩家需要拿到带 isYou 的最新牌局视图
+    this.pushState();
     return seat;
   }
 
@@ -454,7 +455,6 @@ export class Room {
     this.standing.push(o);
     this.reassignHostIfNeeded();
     this.broadcastRoom();
-    this.reevaluateAutoStart();
   }
 
   /** 离开房间 */
@@ -467,7 +467,6 @@ export class Room {
     this.standing = this.standing.filter((o) => o.player.id !== playerId);
     if (this.hostId === playerId) this.hostId = this.occupantList()[0]?.player.id ?? this.standing[0]?.player.id ?? null;
     this.broadcastRoom();
-    this.reevaluateAutoStart();
     this.maybeCleanup();
   }
 
@@ -501,11 +500,10 @@ export class Room {
     this.broadcastRoom();
     // hand 已结束时 hp.stack 是旧值，前端座位显示以 game_state 为准，必须重新推送
     this.pushState();
-    this.maybeAutoStart();
   }
 
   addBot(seat: number, style: BotStyle, difficulty: BotDifficulty): RoomPlayer {
-    if (this.inProgress) throw new UserFacingError('手牌进行中');
+    // 手牌进行中也允许添加：机器人在下一手加入
     if (seat < 0) {
       seat = this.pickFreeSeat();
       if (seat < 0) throw new UserFacingError('没有空座位');
@@ -541,7 +539,6 @@ export class Room {
     };
     this.occupants[seat] = { player: p, send: null, userId: null, handStart: null };
     this.broadcastRoom();
-    this.maybeAutoStart();
     return p;
   }
 
@@ -551,7 +548,6 @@ export class Room {
     if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束');
     this.occupants[seat] = null;
     this.broadcastRoom();
-    this.reevaluateAutoStart();
   }
 
   setBlinds(playerId: string, sb: number, bb: number): void {
@@ -563,11 +559,32 @@ export class Room {
     this.broadcastRoom();
   }
 
-  /** 房主（或单人）开始一手 */
-  startHand(playerId: string): void {
+  /** 真人「准备 / 开始下一手」：不自动开局，等所有入座的在线真人都点了准备才发下一手 */
+  ready(playerId: string): void {
+    const seat = this.seatOf(playerId);
+    if (seat < 0) throw new UserFacingError('请先入座');
+    const o = this.occupants[seat]!;
+    if (o.player.isBot) return;
+    // 还在这手牌里的玩家不能提前准备（中途入座看牌的可以）
+    if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束');
+    o.player.ready = true;
+    this.broadcastRoom();
+    this.tryStartWhenReady();
+  }
+
+  /** 所有人座的在线真人已准备 → 立刻开下一手；否则等最后一个人点「准备」 */
+  private tryStartWhenReady(): void {
     if (this.inProgress) return;
-    if (this.hostId && this.hostId !== playerId) throw new UserFacingError('只有房主可以开始');
-    this.beginHand();
+    const alive = this.alive();
+    if (alive.length < 2) return;
+    const mustReady = this.occupantList().filter((o) => !o.player.isBot && o.send !== null && o.player.stack > 0);
+    if (mustReady.length === 0) return;
+    if (mustReady.some((o) => !o.player.ready)) return;
+    try {
+      this.beginHand();
+    } catch (e) {
+      console.warn('[room] 开始下一手失败:', (e as Error).message);
+    }
   }
 
   /** 系统提示（补码等）：进牌局记录，不进聊天框——聊天框只允许真人发言 */
@@ -593,42 +610,13 @@ export class Room {
   // 手牌流程
   // ---------------------------------------------------------------------
 
-  /** 是否满足自动开局：≥2 名有筹码玩家，且至少一个在线真人 + 一个机器人 */
-  private canAutoStart(): boolean {
-    const alive = this.alive();
-    const hasHuman = alive.some((o) => !o.player.isBot && o.send !== null);
-    const hasBot = alive.some((o) => o.player.isBot);
-    return alive.length >= 2 && hasHuman && hasBot;
-  }
-
-  private maybeAutoStart(delayMs = 1500): void {
-    if (this.inProgress || this.autoStartTimer) return;
-    if (!this.canAutoStart()) return;
-    this.autoStartTimer = setTimeout(() => {
-      this.autoStartTimer = null;
-      // 定时器挂起期间房间可能变化（真人站起/离开、机器人被移除），触发时再校验一次
-      if (!this.inProgress && this.canAutoStart()) {
-        try {
-          this.beginHand();
-        } catch (e) {
-          console.warn('[room] 自动开局失败:', (e as Error).message);
-        }
-      }
-    }, delayMs);
-  }
-
-  /** 房间成员变化后重新评估：不满足条件就取消挂起的自动开局 */
-  private reevaluateAutoStart(): void {
-    if (this.autoStartTimer && !this.canAutoStart()) {
-      clearTimeout(this.autoStartTimer);
-      this.autoStartTimer = null;
-    }
-  }
-
   private beginHand(): void {
     const alive = this.alive();
     if (alive.length < 2) throw new UserFacingError('至少需要 2 名有筹码的玩家');
     this.clearTimers();
+    // 准备标记只在开局前有效，这一手结束后需要重新点「准备」
+    for (const o of this.occupantList()) if (!o.player.isBot) o.player.ready = false;
+    this.broadcastRoom();
     this.gen++;
     this.handNumber++;
     this.lastResult = null;
@@ -704,8 +692,8 @@ export class Room {
 
   private clearTimers(): void {
     this.clearTurnTimers();
-    if (this.autoStartTimer) clearTimeout(this.autoStartTimer);
-    this.autoStartTimer = null;
+    if (this.nextHandTimer) clearTimeout(this.nextHandTimer);
+    this.nextHandTimer = null;
   }
 
   private onTimeout(seat: number): void {
@@ -978,8 +966,13 @@ export class Room {
         console.warn('[room] 结算回调失败:', (e as Error).message);
       }
     }
-    // 摊牌后多停留几秒让玩家看清结果，再自动开始下一手
-    this.maybeAutoStart(h.showdown ? 6000 : 2500);
+    // 摊牌后多停留几秒让玩家看清结果；期间所有真人点了「准备」就自动开下一手
+    if (this.nextHandTimer) clearTimeout(this.nextHandTimer);
+    const delay = h.showdown ? 6000 : 3000;
+    this.nextHandTimer = setTimeout(() => {
+      this.nextHandTimer = null;
+      this.tryStartWhenReady();
+    }, delay);
   }
 
   /**

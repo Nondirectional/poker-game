@@ -57,7 +57,8 @@ describe('机器人自动补码', () => {
     const { room, occupants } = roomWithBots();
     // 把盲注调成和起始筹码一样大，一手就能把输家清空
     room.setBlinds('me', config.startingStack, config.startingStack);
-    room.startHand('me');
+    room.attach('me', () => {});
+    room.ready('me');
     const h = (room as unknown as { hand: { isComplete: boolean; players: { stack: number }[] } }).hand;
     expect(h).not.toBeNull();
     // 等到这手结束（机器人先行动会自动出招；我方轮到时由测试代打）

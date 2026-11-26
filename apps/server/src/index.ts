@@ -255,7 +255,8 @@ async function handle(session: Session, msg: ClientMsg): Promise<void> {
       return;
     }
     case 'start_hand': {
-      session.room?.startHand(session.id);
+      // 协议消息名保留 start_hand，语义是「我已准备好，所有人准备后开下一手」
+      session.room?.ready(session.id);
       return;
     }
     case 'add_bot': {
