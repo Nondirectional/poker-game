@@ -105,13 +105,6 @@
   --fold-dy: -34px;
   --fold-rot: 10deg;
 }
-/* 弃牌后座位块整体变暗（延迟到牌滑走之后） */
-.seat.folded .seat-avatar,
-.seat.folded .seat-name,
-.seat.folded .seat-stack {
-  transition: opacity 300ms ease 250ms;
-}
-
 /* 座位手牌容器需要允许子元素变换 */
 .seat-cards .card,
 .board .card,
@@ -136,7 +129,7 @@
 }
 /* 座位放大/缩小平滑过渡 */
 .seat {
-  transition: transform var(--anim-base) var(--ease-spring), opacity var(--anim-base) ease;
+  transition: transform var(--anim-base) var(--ease-spring);
 }
 /* 行动标签：淡入上浮 */
 @keyframes fade-up {
@@ -170,9 +163,15 @@
   display: inline-block;
   animation: pop-in var(--anim-base) var(--ease-spring) both;
 }
-/* 弃牌者整块淡出 */
-.seat.folded {
+/* 弃牌淡出时保留发言气泡的正常亮度。 */
+.seat.folded > :not(.avatar-anchor),
+.seat.folded .seat-avatar {
   transition: opacity 400ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .seat-bubble {
+    animation: fade-in var(--anim-fast) ease-out;
+  }
 }
 /* 赢家：名字行闪光 */
 @keyframes won-shimmer {

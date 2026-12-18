@@ -10,7 +10,7 @@ import type { LeaderboardEntry } from '@poker/protocol';
 
 type Screen = 'lobby' | 'room' | 'table';
 type ChatLine = { fromName: string; text: string; isSystem?: boolean };
-/** 座位旁的发言气泡：只显示最近几秒，key 变化时重播入场动画 */
+/** 头像上方的发言气泡：只显示最近几秒，key 变化时重播入场动画 */
 type Bubble = { text: string; id: number };
 
 export default function App() {
@@ -94,7 +94,7 @@ export default function App() {
         case 'chat': {
           const isSystem = msg.from === 'system';
           setChat((c) => [...c.slice(-60), { fromName: msg.fromName, text: msg.text, isSystem }]);
-          // 非系统消息：在该玩家头像旁弹一个半透明气泡，6 秒后自动消失
+          // 非系统消息：在该玩家头像上方显示最新一句话，6 秒后自动消失
           if (!isSystem && msg.from) {
             const key = msg.from;
             const id = ++bubbleSeq.current;

@@ -3,6 +3,7 @@ import type { Card, GameState, PlayerMove, RebuyRule, Seat } from '@poker/protoc
 import { BOT_STYLE_LABEL, SEAT_ANGLES, pickFreeSeat, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
 import { BetControls } from './BetControls';
+import { bubbleSpace } from './chat-layout';
 import { InviteLink, RoomCode } from './RoomInvite';
 import { flyChips, useCountUp, useHandEvents, type HandEvents } from './useHandAnim';
 import { Leaderboard } from './Leaderboard';
@@ -14,7 +15,7 @@ interface Props {
   roomCode: string;
   inviteLink: string;
   chat: { fromName: string; text: string; isSystem?: boolean }[];
-  /** 座位旁发言气泡：playerId → 最近一句 */
+  /** 头像上方的气泡按玩家 ID 显示最近一句。 */
   bubbles: Record<string, { text: string; id: number }>;
   log: string[];
   onAct: (move: PlayerMove) => void;
@@ -44,7 +45,9 @@ const ANGLES = SEAT_ANGLES;
 
 // 座位块（约 190×58，scale .95 后 181×55）的一半，用于把桌面从 wrap 四周内缩，保证座位不被裁切
 const FELT_HALF_W = 97;
-const FELT_HALF_H = 30;
+// 上沿为两行聊天气泡和箭头留出空间。发言时不移动牌桌或座位。
+const FELT_TOP = 82;
+const FELT_BOTTOM = 40;
 /* 座位锚点向桌心收的比例：上下沿座位的名字/下注标签不会被牌桌区域裁掉 */
 const ANCHOR_INSET_Y = 0.88;
 
@@ -167,19 +170,18 @@ export function Table({ state, roomCode, inviteLink, chat, bubbles, log, onAct, 
     return () => ro.disconnect();
   }, []);
   // 桌面（跑道形）几何：由 JS 统一计算，保证座位块（以锚点为中心）永远不会越出 wrap。
-  // 桌面宽 ≤ wrap 宽 − 两个半块宽，高 ≤ wrap 高 − 两个半块高；同时限制宽高比，避免矮屏下桌子被压得过于扁平。
   const felt = useMemo(() => {
     if (wrapSize.w <= 600) {
-      // 窄屏给邀请栏和操作区留出空间，牌桌沿纵向展开。
-      return { w: wrapSize.w * 0.7, h: wrapSize.h * 0.8, left: wrapSize.w * 0.15, top: wrapSize.h * 0.1 };
+      // 窄屏牌桌纵向展开，公共牌位于第 3 排和第 4 排之间。
+      return { w: wrapSize.w * 0.7, h: wrapSize.h * 0.8, left: wrapSize.w * 0.15, top: wrapSize.h * 0.16 };
     }
     const availW = Math.max(120, wrapSize.w - FELT_HALF_W * 2);
-    const availH = Math.max(80, wrapSize.h - FELT_HALF_H * 2);
+    const availH = Math.max(80, wrapSize.h - FELT_TOP - FELT_BOTTOM);
     // 宽高比限制在 1.9–3.0：太窄会挤，太扁（矮屏）也不至于离谱；中间区间尽量铺满可用空间
     const ratio = Math.min(3, Math.max(1.9, availW / availH));
     const h = Math.min(availH, availW / ratio);
     const w = h * ratio;
-    return { w, h, left: (wrapSize.w - w) / 2, top: (wrapSize.h - h) / 2 };
+    return { w, h, left: (wrapSize.w - w) / 2, top: Math.max(FELT_TOP, (wrapSize.h - h) / 2) };
   }, [wrapSize]);
 
   function seatPosition(index: number) {
@@ -187,7 +189,7 @@ export function Table({ state, roomCode, inviteLink, chat, bubbles, log, onAct, 
       // 顶部一席，其余座位按顺时针分列两侧，中央留出公共牌和底池。
       const row = Math.min(index, ANGLES.length - index);
       const x = index === 0 ? 50 : index <= 4 ? 75 : 25;
-      return { x, y: [9, 23, 37, 72, 89][row]! };
+      return { x, y: [15, 30, 45, 78, 93][row]! };
     }
     const unit = seatOnRacetrack((ANGLES[index] ?? 0) * (Math.PI / 180), felt.w / Math.max(1, felt.h));
     const anchorY = 50 + (unit.y - 50) * ANCHOR_INSET_Y;
@@ -196,6 +198,8 @@ export function Table({ state, roomCode, inviteLink, chat, bubbles, log, onAct, 
       y: ((felt.top + (anchorY / 100) * felt.h) / Math.max(1, wrapSize.h)) * 100,
     };
   }
+
+  const compactBubble = (i: number) => wrapSize.w <= 600 && wrapSize.h < 560 && i !== 0;
 
   const streetName = { preflop: '翻牌前', flop: '翻牌', turn: '转牌', river: '河牌', showdown: '摊牌' }[state.street];
 
@@ -208,6 +212,24 @@ export function Table({ state, roomCode, inviteLink, chat, bubbles, log, onAct, 
   const events = useHandEvents(state);
   const potRef = useRef<HTMLDivElement>(null);
   const avatarRefs = useRef<(HTMLDivElement | null)[]>([]);
+  // 座位会因发牌、弃牌和屏幕尺寸变化而移动。只在有气泡时测量，先读完位置再写入样式。
+  useLayoutEffect(() => {
+    const wrap = tableWrapRef.current;
+    if (!wrap || !Object.keys(bubbles).length) return;
+    const table = wrap.getBoundingClientRect();
+    const avatars = avatarRefs.current.map(el => el?.getBoundingClientRect());
+    const pot = potRef.current?.getBoundingClientRect();
+    const occupied = avatars.filter((rect): rect is DOMRect => !!rect);
+    avatars.forEach((rect, i) => {
+      const player = seats[i]?.playerId;
+      const anchor = avatarRefs.current[i];
+      if (!rect || !anchor || !player || !bubbles[player]) return;
+      const space = bubbleSpace(rect, occupied, table, compactBubble(i), pot);
+      anchor.style.setProperty('--room-left', `${space.left}px`);
+      anchor.style.setProperty('--room-right', `${space.right}px`);
+    });
+  }, [bubbles, seats, wrapSize]);
+
   // 每个座位最后一次出现"下注 N"胶囊时的位置（街切换时 .bet 已卸载，仍能从原位起飞）
   const betPosRef = useRef<({ x: number; y: number } | null)[]>([]);
   const [potBump, setPotBump] = useState(0);
@@ -331,7 +353,7 @@ export function Table({ state, roomCode, inviteLink, chat, bubbles, log, onAct, 
               y={y}
               side={x >= 50 ? 'right' : 'left'}
               bubble={s.playerId ? bubbles[s.playerId] : undefined}
-              bubbleBelow={y < 16}
+              compactBubble={compactBubble(i)}
               onSit={onSit}
               canSit={!me}
               onAddBot={onAddBot}
@@ -462,14 +484,13 @@ interface SeatViewProps {
   side: 'left' | 'right';
   /** 最近一次发言（无则 undefined） */
   bubble?: { text: string; id: number };
-  /** 气泡朝下（座位靠近桌面上沿，上方没有空间） */
-  bubbleBelow?: boolean;
+  compactBubble: boolean;
   street: string;
   betRef: (el: HTMLSpanElement | null) => void;
   avatarRef: (el: HTMLDivElement | null) => void;
 }
 
-function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealing, justFolded, eventsId, bubble, bubbleBelow, street, betRef, avatarRef }: SeatViewProps) {
+function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealing, justFolded, eventsId, bubble, compactBubble, street, betRef, avatarRef }: SeatViewProps) {
   const cards = seat.cards ?? seat.revealedCards;
   const showHidden = seat.inHand && !seat.folded && !cards && !seat.isYou;
   const empty = !seat.playerId;
@@ -502,16 +523,10 @@ function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealin
 
   return (
     <div
-      className={`seat side ${side} ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''} ${seat.wonAmount ? 'winner' : ''}`}
+      className={`seat side ${side} ${seat.isTurn ? 'turn' : ''} ${seat.folded ? 'folded' : ''} ${seat.isYou ? 'me' : ''} ${empty ? 'empty' : ''} ${seat.wonAmount ? 'winner' : ''} ${bubble ? 'speaking' : ''}`}
       style={{ left: `${x}%`, top: `${y}%` }}
       key={seat.index}
     >
-      {!empty && bubble && (
-        // key=bubble.id：同一玩家再次发言时重挂载，入场动画重播
-        <div key={bubble.id} className={`seat-bubble ${bubbleBelow ? 'below' : 'above'}`} role="status">
-          {bubble.text}
-        </div>
-      )}
       {empty ? (
         <>
           {canSit && (
@@ -528,10 +543,22 @@ function SeatView({ seat, x, y, side, onSit, canSit, onAddBot, canAddBot, dealin
       ) : (
         <>
           {seat.isDealer && <div className="dealer-btn">D</div>}
-          <div className="seat-avatar" ref={avatarRef}>
-            <span>{seat.avatar}</span>
-            {seat.isSb && <i className="blind-tag">SB</i>}
-            {seat.isBb && <i className="blind-tag">BB</i>}
+          <div className="avatar-anchor" ref={avatarRef}>
+            <div className="seat-avatar">
+              <span>{seat.avatar}</span>
+              {seat.isSb && <i className="blind-tag">SB</i>}
+              {seat.isBb && <i className="blind-tag">BB</i>}
+            </div>
+            {bubble && (
+              <div
+                key={bubble.id}
+                className={`seat-bubble${compactBubble ? ' compact' : ''}`}
+                role="status"
+                aria-label={`${seat.name} 发言`}
+              >
+                <span>{bubble.text}</span>
+              </div>
+            )}
           </div>
           <div className="seat-info">
             {seat.allIn && <div className="allin-tag">ALL-IN</div>}
