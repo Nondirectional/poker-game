@@ -1,0 +1,23 @@
+services:
+  poker:
+    image: poker-game:local
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POKER_HOST: "0.0.0.0"
+      PORT: "8787"
+      DB_PATH: /data/poker.db
+    ports:
+      - "${POKER_BIND:-127.0.0.1}:${PORT:-8787}:8787"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - poker-data:/data
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  poker-data:

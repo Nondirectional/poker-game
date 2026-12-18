@@ -81,7 +81,9 @@ export function RoomPanel({ room, me, lan, onSit, onStandUp, onAddBot, onRemoveB
   const alive = room.players.filter((p) => p.stack > 0);
   const bots = room.players.filter((p) => p.isBot);
   const emptySeats = Array.from({ length: room.maxSeats }, (_, i) => i).filter((i) => !room.players.some((p) => p.seat === i));
-  const link = lan[0] ? `http://${lan[0]}:${location.port || 80}` : '';
+  // 通过服务器或反向代理访问时，邀请链接应保留外部域名、协议及映射端口。
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const link = local ? (lan[0] ? `http://${lan[0]}:${location.port || 80}` : '') : location.origin;
   const locked = room.handInProgress;
 
   const share = async (what: 'code' | 'link') => {
