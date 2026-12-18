@@ -33,7 +33,10 @@ export class Net {
   private replaced = false;
   playerId: string | null = null;
 
-  constructor(private readonly url: string) {}
+  constructor(private readonly url: string, inviteCode = '') {
+    // 打开其他牌桌的邀请时，优先展示邀请，保留原座位凭证直到明确加入新房间。
+    if (inviteCode && this.resume?.code !== inviteCode) this.resume = null;
+  }
 
   connect(): void {
     this.closedByUser = false;

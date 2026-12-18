@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BotDifficulty, BotStyle, GameState, PlayerMove, RoomState, ServerMsg } from '@poker/protocol';
 import { Net } from './net';
+import { invitationUrl, invitedRoom } from './invite';
 import { Lobby } from './Lobby';
 import { RoomPanel } from './RoomPanel';
 import { Table } from './Table';
@@ -13,8 +14,9 @@ type ChatLine = { fromName: string; text: string; isSystem?: boolean };
 type Bubble = { text: string; id: number };
 
 export default function App() {
+  const [invitation, setInvitation] = useState(() => invitedRoom(location.search));
   const netRef = useRef<Net | null>(null);
-  if (!netRef.current) netRef.current = new Net('');
+  if (!netRef.current) netRef.current = new Net('', invitation);
   const net = netRef.current;
 
   const [room, setRoom] = useState<RoomState | null>(null);
@@ -34,6 +36,17 @@ export default function App() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[] | null>(null);
   const [leaderboardTotal, setLeaderboardTotal] = useState(0);
   const [lan, setLan] = useState<string[]>([]);
+  const code = room?.code;
+  const inviteLink = useMemo(() => code ? invitationUrl(code, lan, location) : '', [code, lan]);
+  useEffect(() => {
+    if (!code || !invitation) return;
+    // 成功进房后，离开或刷新时不再沿用旧邀请。
+    const url = new URL(location.href);
+    url.searchParams.delete('room');
+    history.replaceState(history.state, '', url);
+    setInvitation('');
+  }, [code, invitation]);
+
   // 快速开局：创建房间 → 入座 → 补 3 个 AI（全部由 room_state 驱动，不依赖定时器）
   const quickRef = useRef<{ active: boolean; sent: boolean }>({ active: false, sent: false });
 
@@ -247,6 +260,7 @@ export default function App() {
     <>
       {screen === 'lobby' && (
         <Lobby
+          inviteCode={invitation}
           onDone={enter}
           onQuickStart={quickStart}
           error={error}
@@ -266,7 +280,7 @@ export default function App() {
         <RoomPanel
           room={room}
           me={net.playerId ?? ''}
-          lan={lan}
+          inviteLink={inviteLink}
           onSit={(seat) => net.send({ type: 'sit', seat })}
           onStandUp={() => net.send({ type: 'stand_up' })}
           onAddBot={(seat, style, difficulty) => net.send({ type: 'add_bot', seat, style, difficulty })}
@@ -282,9 +296,11 @@ export default function App() {
           }}
         />
       )}
-      {screen === 'table' && state && (
+      {screen === 'table' && room && state && (
         <Table
           state={state}
+          roomCode={room.code}
+          inviteLink={inviteLink}
           chat={chat}
           bubbles={bubbles}
           log={log}
@@ -297,7 +313,6 @@ export default function App() {
             net.send({ type: 'stand_up' });
           }}
           onRebuy={(amount) => net.send(amount === undefined ? { type: 'rebuy' } : { type: 'rebuy', amount })}
-          onOpenRoom={() => net.send({ type: 'stand_up' })}
           onSit={(seat) => net.send({ type: 'sit', seat })}
           onAddBot={(seat) => net.send({ type: 'add_bot', seat, style: 'tag', difficulty: 'normal' })}
           onAddBotStyle={(style, difficulty) => net.send({ type: 'add_bot', seat: -1, style, difficulty })}

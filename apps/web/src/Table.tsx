@@ -3,6 +3,7 @@ import type { Card, GameState, PlayerMove, RebuyRule, Seat } from '@poker/protoc
 import { BOT_STYLE_LABEL, SEAT_ANGLES, pickFreeSeat, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
 import { BetControls } from './BetControls';
+import { InviteLink, RoomCode } from './RoomInvite';
 import { flyChips, useCountUp, useHandEvents, type HandEvents } from './useHandAnim';
 import { Leaderboard } from './Leaderboard';
 import type { AuthState } from './AuthPanel';
@@ -10,6 +11,8 @@ import type { LeaderboardEntry } from '@poker/protocol';
 
 interface Props {
   state: GameState;
+  roomCode: string;
+  inviteLink: string;
   chat: { fromName: string; text: string; isSystem?: boolean }[];
   /** 座位旁发言气泡：playerId → 最近一句 */
   bubbles: Record<string, { text: string; id: number }>;
@@ -23,7 +26,6 @@ interface Props {
   waitingFor: string[];
   onLeave: () => void;
   onRebuy: (amount?: number) => void;
-  onOpenRoom: () => void;
   onSit: (seat: number) => void;
   onAddBot: (seat: number) => void;
   onAddBotStyle: (style: BotStyle, difficulty: BotDifficulty) => void;
@@ -142,7 +144,7 @@ function RebuyPanel({ me, rule, onRebuy }: { me: Seat; rule: RebuyRule | null; o
   );
 }
 
-export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meReady, waitingFor, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule, auth, onLogout, leaderboard, leaderboardTotal }: Props) {
+export function Table({ state, roomCode, inviteLink, chat, bubbles, log, onAct, onChat, onReady, meReady, waitingFor, onLeave, onRebuy, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule, auth, onLogout, leaderboard, leaderboardTotal }: Props) {
   const me = state.seats.find((s) => s.isYou);
   // "+ 机器人"只显示在推荐的空位上（与已占座位角度差最大），避免相邻座位块互相遮挡
   const botSeat = canAddBot ? pickFreeSeat((i) => !!state.seats.find((s) => s.index === i)?.playerId, state.seats.length) : -1;
@@ -167,6 +169,10 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
   // 桌面（跑道形）几何：由 JS 统一计算，保证座位块（以锚点为中心）永远不会越出 wrap。
   // 桌面宽 ≤ wrap 宽 − 两个半块宽，高 ≤ wrap 高 − 两个半块高；同时限制宽高比，避免矮屏下桌子被压得过于扁平。
   const felt = useMemo(() => {
+    if (wrapSize.w <= 600) {
+      // 窄屏给邀请栏和操作区留出空间，牌桌沿纵向展开。
+      return { w: wrapSize.w * 0.7, h: wrapSize.h * 0.8, left: wrapSize.w * 0.15, top: wrapSize.h * 0.1 };
+    }
     const availW = Math.max(120, wrapSize.w - FELT_HALF_W * 2);
     const availH = Math.max(80, wrapSize.h - FELT_HALF_H * 2);
     // 宽高比限制在 1.9–3.0：太窄会挤，太扁（矮屏）也不至于离谱；中间区间尽量铺满可用空间
@@ -175,6 +181,21 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
     const w = h * ratio;
     return { w, h, left: (wrapSize.w - w) / 2, top: (wrapSize.h - h) / 2 };
   }, [wrapSize]);
+
+  function seatPosition(index: number) {
+    if (wrapSize.w <= 600) {
+      // 顶部一席，其余座位按顺时针分列两侧，中央留出公共牌和底池。
+      const row = Math.min(index, ANGLES.length - index);
+      const x = index === 0 ? 50 : index <= 4 ? 75 : 25;
+      return { x, y: [9, 23, 37, 72, 89][row]! };
+    }
+    const unit = seatOnRacetrack((ANGLES[index] ?? 0) * (Math.PI / 180), felt.w / Math.max(1, felt.h));
+    const anchorY = 50 + (unit.y - 50) * ANCHOR_INSET_Y;
+    return {
+      x: ((felt.left + (unit.x / 100) * felt.w) / Math.max(1, wrapSize.w)) * 100,
+      y: ((felt.top + (anchorY / 100) * felt.h) / Math.max(1, wrapSize.h)) * 100,
+    };
+  }
 
   const streetName = { preflop: '翻牌前', flop: '翻牌', turn: '转牌', river: '河牌', showdown: '摊牌' }[state.street];
 
@@ -234,11 +255,15 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
           第 {state.handNumber} 手 · {streetName}
           {state.blinds.sb > 0 && <span className="dim"> · 盲注 {state.blinds.sb}/{state.blinds.bb}</span>}
         </div>
+        <div className="table-invite">
+          <RoomCode code={roomCode} compact />
+          <InviteLink code={roomCode} link={inviteLink} compact />
+        </div>
         <div className="top-actions">
           {auth && (
             <span className="auth-chip" title={`@${auth.username}`}>
               <i>{auth.avatar}</i>
-              {auth.nick}
+              <span className="auth-name">{auth.nick}</span>
               <b className={auth.net >= 0 ? 'pos' : 'neg'}>
                 {auth.net >= 0 ? '+' : ''}
                 {auth.net}
@@ -297,26 +322,14 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
         </div>
 
         {seats.map((s, i) => {
-          // 圆角矩形（跑道形）桌面：座位沿桌边等弧长分布。
-          // ANGLES 作为周长相位（-90° = 顶部中点，顺时针），映射到跑道形周长后再反解为 (x%, y%)。
-          // 所有座位统一横向布局：头像 | 名字/筹码/下注 | 手牌 并排，块高只有 ~56px，以锚点为中心。
-          // 之前竖向块（头像在上、手牌在下）高 ~178px，9 人满员时上半圈与下半圈在两侧必然重叠；
-          // 横向块之间任意相邻座位在 x 或 y 方向都有 ≥ 87px 的间隔。
-          // 头像靠桌边、手牌朝桌心：右半圈 DOM 反排，左半圈正排
-          // 座位块（约 190×58，scale .95 后 181×55）以锚点为中心，锚点直接落在跑道形桌面边界上，
-          // 于是每张座位块恰好一半坐在桌内、一半露在桌外，且永远不会越出 .table-wrap（被 overflow:hidden 裁掉）。
-          const unit = seatOnRacetrack((ANGLES[i] ?? 0) * (Math.PI / 180), felt.w / Math.max(1, felt.h));
-          const x = ((felt.left + (unit.x / 100) * felt.w) / Math.max(1, wrapSize.w)) * 100;
-          const anchorY = 50 + (unit.y - 50) * ANCHOR_INSET_Y;
-          const y = ((felt.top + (anchorY / 100) * felt.h) / Math.max(1, wrapSize.h)) * 100;
-          const right = x >= 50;
+          const { x, y } = seatPosition(i);
           return (
             <SeatView
               key={i}
               seat={s}
               x={x}
               y={y}
-              side={right ? 'right' : 'left'}
+              side={x >= 50 ? 'right' : 'left'}
               bubble={s.playerId ? bubbles[s.playerId] : undefined}
               bubbleBelow={y < 16}
               onSit={onSit}
@@ -399,6 +412,8 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
       {showRoom && (
         <div className="modal-back" onClick={() => setShowRoom(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <RoomCode code={roomCode} />
+            <InviteLink code={roomCode} link={inviteLink} />
             <h3>牌局记录</h3>
             {canAddBot && (
               <div className="modal-bots">

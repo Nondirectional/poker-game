@@ -5,6 +5,7 @@ import { Leaderboard } from './Leaderboard';
 import type { LeaderboardEntry } from '@poker/protocol';
 
 interface Props {
+  inviteCode: string;
   onDone: (name: string, avatar: string, mode: 'create' | 'join', code?: string) => void;
   onQuickStart: (name: string, avatar: string) => void;
   error: string | null;
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export function Lobby({
+  inviteCode,
   onDone,
   onQuickStart,
   error,
@@ -37,8 +39,9 @@ export function Lobby({
 }: Props) {
   const [name, setName] = useState(localStorage.getItem('poker.name') ?? '');
   const [avatar, setAvatar] = useState(localStorage.getItem('poker.avatar') ?? '🃏');
-  const [code, setCode] = useState('');
-  const [mode, setMode] = useState<'create' | 'join'>('create');
+  const [code, setCode] = useState(inviteCode);
+  const [mode, setMode] = useState<'create' | 'join'>(inviteCode ? 'join' : 'create');
+  const invited = mode === 'join' && !!inviteCode && code === inviteCode;
   const [pickAvatar, setPickAvatar] = useState(false);
   const [showLb, setShowLb] = useState(false);
   // 已登录时的昵称草稿：停止输入 800ms / Enter / 失焦才提交，避免每敲一个字就发一次 WS
@@ -54,6 +57,7 @@ export function Lobby({
 
   const nick = auth?.nick ?? name.trim().slice(0, 12) ?? '玩家';
   const avatarNow = auth?.avatar ?? avatar;
+  const disabled = connecting || status !== 'online';
 
   /** 提交昵称修改 */
   const commitNick = (raw: string) => {
@@ -67,10 +71,12 @@ export function Lobby({
     else if (!v) setNickEdit(auth.nick);
   };
 
-  const submit = (m: 'create' | 'join') => {
+  const canSubmit = !disabled && (mode === 'create' || code.length === 6);
+  const submit = () => {
+    if (!canSubmit) return;
     localStorage.setItem('poker.name', nick);
     localStorage.setItem('poker.avatar', avatarNow);
-    onDone(nick, avatarNow, m, code.trim().toUpperCase());
+    onDone(nick, avatarNow, mode, code);
   };
 
   const quick = () => {
@@ -78,8 +84,6 @@ export function Lobby({
     localStorage.setItem('poker.avatar', avatarNow);
     onQuickStart(nick, avatarNow);
   };
-
-  const disabled = connecting || status !== 'online';
 
   return (
     <div className="lobby">
@@ -133,7 +137,7 @@ export function Lobby({
                   onKeyDown={(e) => {
                     if (e.key !== 'Enter') return;
                     if (auth) commitNick(e.currentTarget.value);
-                    else submit(mode);
+                    else submit();
                   }}
                 />
               </label>
@@ -169,20 +173,22 @@ export function Lobby({
         {/* ---------- 右：开局 ---------- */}
         <section className="panel">
           <h3 className="panel-title">
-            开始游戏 <span className="panel-sub">单人 / 联机</span>
+            {invited ? '好友邀请' : '开始游戏'}
+            <span className="panel-sub">{invited ? '房间码已填好，确认昵称即可进入' : '单人 / 联机'}</span>
           </h3>
 
-          <button className="quick-start" onClick={quick} disabled={disabled} type="button">
-            <span className="qs-icon">⚡</span>
-            <span className="qs-text">
-              <b>快速开局</b>
-              <em>创建房间并加入 3 个不同性格的 AI，立即开打</em>
-            </span>
-          </button>
-
-          <div className="or">
-            <span>或者和朋友一起</span>
-          </div>
+          {!(inviteCode && mode === 'join') && (
+            <>
+              <button className="quick-start" onClick={quick} disabled={disabled} type="button">
+                <span className="qs-icon">⚡</span>
+                <span className="qs-text">
+                  <b>快速开局</b>
+                  <em>创建房间并加入 3 个不同性格的 AI，立即开打</em>
+                </span>
+              </button>
+              <div className="or"><span>或者和朋友一起</span></div>
+            </>
+          )}
 
           <div className="seg">
             <button className={`seg-btn ${mode === 'create' ? 'sel' : ''}`} onClick={() => setMode('create')} type="button">
@@ -202,13 +208,13 @@ export function Lobby({
                 maxLength={6}
                 placeholder="XXXXXX"
                 className="code-input"
-                autoFocus
-                onKeyDown={(e) => e.key === 'Enter' && code.length >= 4 && submit('join')}
+                autoFocus={!inviteCode}
+                onKeyDown={(e) => e.key === 'Enter' && submit()}
               />
             </label>
           ) : (
             <p className="panel-note">
-              创建后会得到一个 6 位房间码，把房间码和本机局域网地址发给朋友即可同桌。
+              开局后也能在牌桌顶部复制邀请链接，发给朋友即可同桌。
               <br />
               一个人玩就添加几个 AI 对手。
             </p>
@@ -216,8 +222,8 @@ export function Lobby({
 
           <button
             className="primary wide"
-            onClick={() => submit(mode)}
-            disabled={disabled || (mode === 'join' && code.length < 4)}
+            onClick={submit}
+            disabled={!canSubmit}
             type="button"
           >
             {connecting ? '连接中…' : mode === 'create' ? '创建房间' : '进入房间'}

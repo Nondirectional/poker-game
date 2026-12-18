@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
+import { InviteLink, RoomCode } from './RoomInvite';
 import { BOT_STYLE_LABEL, BOT_DIFFICULTY_LABEL, type BotStyle, type BotDifficulty, type RoomState } from '@poker/protocol';
 
 interface Props {
   room: RoomState;
   me: string;
-  lan: string[];
+  inviteLink: string;
   onSit: (seat: number) => void;
   onStandUp: () => void;
   onAddBot: (seat: number, style: BotStyle, difficulty: BotDifficulty) => void;
@@ -38,63 +39,23 @@ const BLIND_PRESETS: Array<[number, number]> = [
   [50, 100],
 ];
 
-function copyText(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
-  // 非安全上下文（局域网 http）没有 clipboard API，退回 textarea
-  return new Promise((resolve, reject) => {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      resolve();
-    } catch (e) {
-      reject(e);
-    }
-  });
-}
-
-export function RoomPanel({ room, me, lan, onSit, onStandUp, onAddBot, onRemoveBot, onStart, onSetBlinds, onLeave }: Props) {
+export function RoomPanel({ room, me, inviteLink, onSit, onStandUp, onAddBot, onRemoveBot, onStart, onSetBlinds, onLeave }: Props) {
   const [style, setStyle] = useState<BotStyle>('tag');
   const [diff, setDiff] = useState<BotDifficulty>('normal');
   const [sb, setSb] = useState(String(room.blinds.sb));
   const [bb, setBb] = useState(String(room.blinds.bb));
-  const [copied, setCopied] = useState<'code' | 'link' | null>(null);
 
   useEffect(() => {
     setSb(String(room.blinds.sb));
     setBb(String(room.blinds.bb));
   }, [room.blinds.sb, room.blinds.bb]);
 
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(null), 1800);
-    return () => clearTimeout(t);
-  }, [copied]);
-
   const seated = room.players.find((p) => p.id === me && p.seat !== null && p.seat >= 0);
   const isHost = room.hostId === me;
   const alive = room.players.filter((p) => p.stack > 0);
   const bots = room.players.filter((p) => p.isBot);
   const emptySeats = Array.from({ length: room.maxSeats }, (_, i) => i).filter((i) => !room.players.some((p) => p.seat === i));
-  // 通过服务器或反向代理访问时，邀请链接应保留外部域名、协议及映射端口。
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-  const link = local ? (lan[0] ? `http://${lan[0]}:${location.port || 80}` : '') : location.origin;
   const locked = room.handInProgress;
-
-  const share = async (what: 'code' | 'link') => {
-    const text = what === 'code' ? room.code : `${link}  房间码 ${room.code}`;
-    try {
-      await copyText(text);
-      setCopied(what);
-    } catch {
-      setCopied(null);
-    }
-  };
 
   const fillSeats = () => {
     // 以当前选中的性格为起点轮换，凑出一桌不同风格的对手
@@ -116,13 +77,7 @@ export function RoomPanel({ room, me, lan, onSit, onStandUp, onAddBot, onRemoveB
       <div className="room-card">
         {/* ---------- 房间头 ---------- */}
         <div className="room-head">
-          <div className="room-code-box">
-            <span className="room-code-label">房间码</span>
-            <button className="room-code" onClick={() => void share('code')} title="点击复制房间码" type="button">
-              {room.code}
-              <i>{copied === 'code' ? '已复制' : '复制'}</i>
-            </button>
-          </div>
+          <RoomCode code={room.code} />
           <div className="room-meta">
             <span className="meta-pill">
               👥 入座 {room.players.length}/{room.maxSeats}
@@ -138,15 +93,7 @@ export function RoomPanel({ room, me, lan, onSit, onStandUp, onAddBot, onRemoveB
           </button>
         </div>
 
-        {/* ---------- 分享 ---------- */}
-        <div className="share-row">
-          <span className="share-label">邀请朋友</span>
-          <code className="share-link">{link || '局域网地址未知'}</code>
-          <button className="mini" onClick={() => void share('link')} disabled={!link} type="button">
-            {copied === 'link' ? '已复制 ✓' : '复制邀请'}
-          </button>
-          <span className="share-hint">朋友打开链接 → 输入房间码 {room.code} 即可同桌</span>
-        </div>
+        <InviteLink code={room.code} link={inviteLink} />
 
         {/* ---------- 座位 ---------- */}
         <div className="seats-grid">
