@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { Room } from '../src/room';
+process.env.DB_PATH = ':memory:';
+const { Room } = await import('../src/room');
 
-function mk(): { room: Room; msgs: unknown[] } {
+function mk(): { room: InstanceType<typeof Room>; msgs: unknown[] } {
   const msgs: unknown[] = [];
   const room = new Room('r1', 'AAA222', () => {});
   room.join('me', '我', '🃏');

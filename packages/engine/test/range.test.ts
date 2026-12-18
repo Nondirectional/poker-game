@@ -171,6 +171,16 @@ describe('mergeRanges / scaleRange', () => {
 });
 
 describe('estimateEquityVsRanges', () => {
+  it('每抽一张公共牌，可用牌池减少一张', () => {
+    const sizes: number[] = [];
+    const rng = createRng(42);
+    estimateEquityVsRanges(['As', 'Ad'], [], [parseRange('KK')], {
+      iterations: 2,
+      rng: { ...rng, int(n) { sizes.push(n); return 0; } },
+    });
+    expect(sizes).toEqual([48, 47, 46, 45, 44, 48, 47, 46, 45, 44]);
+  });
+
   it('AA 翻牌前对 1 个任意对手 > 0.80', () => {
     const eq = estimateEquityVsRanges(['As', 'Ad'], [], [null], opts(7));
     expect(eq).toBeGreaterThan(0.8);

@@ -87,35 +87,36 @@ export interface HandResultRow {
   net: number;
 }
 
+/** 全下可能只是跟注，用本街总额识别是否提高了当前注。 */
+export function isAggressive(a: Pick<ObservedAction, 'action' | 'streetTotal' | 'facing'>): boolean {
+  return a.action === 'raise' || a.action === 'bet' || (a.action === 'allin' && a.streetTotal > a.facing);
+}
+
 /** 把一手的动作与结果并入统计表（原地修改）。 */
 export function applyHand(
   table: Map<string, OpponentStats>,
   actions: readonly HandActionRow[],
   results: readonly HandResultRow[],
 ): void {
-  const touched = new Set<string>();
+  const entered = new Set<string>();
+  const raised = new Set<string>();
+  const reraised = new Set<string>();
   for (const a of actions) {
-    const s = ensure(table, a.playerId);
-    touched.add(a.playerId);
+    const aggressive = isAggressive(a);
+    const called = a.action === 'call' || (a.action === 'allin' && !aggressive);
     if (a.street === 'preflop') {
-      if (a.action === 'raise' || a.action === 'bet' || a.action === 'allin') {
-        if (s.vpip === 0 && a.facing > 0) s.vpip += 1;
-        else s.vpip += 1;
-        s.pfr += 1;
-        if (a.facing > a.bb) s.threeBet += 1;
-      } else if (a.action === 'call') {
-        if (a.facing > 0) s.vpip += 1;
+      if (aggressive || called) entered.add(a.playerId);
+      if (aggressive) {
+        raised.add(a.playerId);
+        if (a.facing > a.bb) reraised.add(a.playerId);
       }
     } else if (a.street !== 'showdown') {
-      if (a.action === 'bet' || a.action === 'raise' || a.action === 'allin') {
-        s.betsPost += 1;
-        if (a.facing > 0) s.facedBet += 1;
-      } else if (a.action === 'call') {
-        s.callsPost += 1;
-        if (a.facing > 0) s.facedBet += 1;
-      } else if (a.action === 'fold') {
-        if (a.facing > 0) s.facedBet += 1;
-        if (a.facing > 0) s.foldsToBet += 1;
+      const s = ensure(table, a.playerId);
+      if (aggressive) s.betsPost++;
+      if (called) s.callsPost++;
+      if (a.facing > 0 && (aggressive || called || a.action === 'fold')) {
+        s.facedBet++;
+        if (a.action === 'fold') s.foldsToBet++;
       }
     }
   }
@@ -128,7 +129,9 @@ export function applyHand(
       if (r.wentToShowdown) s.showdownWins += 1;
     }
     s.net += r.net;
-    touched.add(r.playerId);
+    if (entered.has(r.playerId)) s.vpip++;
+    if (raised.has(r.playerId)) s.pfr++;
+    if (reraised.has(r.playerId)) s.threeBet++;
   }
 }
 
@@ -405,8 +408,8 @@ function widen(range: Range, factor: number): Range {
 /** 依据本手已发生的动作推断对手当前可能的范围 */
 export function inferRange(input: InferInput): Range {
   const pre = input.actions.filter((a) => a.street === 'preflop');
-  const raises = pre.filter((a) => a.action === 'raise' || a.action === 'bet' || a.action === 'allin');
-  const calls = pre.filter((a) => a.action === 'call');
+  const raises = pre.filter(isAggressive);
+  const calls = pre.filter((a) => a.action === 'call' || (a.action === 'allin' && !isAggressive(a)));
   const checks = pre.filter((a) => a.action === 'check');
   const firstFacing = pre[0]?.facing ?? 0;
 
@@ -428,7 +431,7 @@ export function inferRange(input: InferInput): Range {
 
   const post = input.actions.filter((a) => a.street === 'flop' || a.street === 'turn' || a.street === 'river');
   if (post.length > 0 && input.board.length >= 3) {
-    const agg = post.some((a) => a.action === 'bet' || a.action === 'raise' || a.action === 'allin');
+    const agg = post.some(isAggressive);
     const folded = post.some((a) => a.action === 'fold');
     if (folded) return new Map();
     const aggressiveStyle = input.style === 'maniac' || input.style === 'lag';

@@ -189,12 +189,68 @@ describe('Hand: all-in and side pots', () => {
   });
 });
 
+describe('Hand: betting limits and refunds', () => {
+  function start(...stacks: number[]) {
+    const h = new Hand(stacks.map((stack, i) => P(String(i), i, stack)), 0, { sb: 10, bb: 20 }, createRng(1));
+    h.start();
+    return h;
+  }
+
+  it('翻牌开注决定完整加注额，短码仍可全下', () => {
+    const h = start(1000, 1000);
+    play(h, [['0', { type: 'call' }], ['1', { type: 'check' }], ['1', { type: 'bet', amount: 100 }]]);
+    expect(h.legalMoves(0).minRaiseTo).toBe(200);
+    expect(h.act(0, { type: 'raise', amount: 120 }).ok).toBe(false);
+    expect(h.act(0, { type: 'raise', amount: 200 }).ok).toBe(true);
+    const short = start(150, 1000);
+    play(short, [['0', { type: 'call' }], ['1', { type: 'check' }], ['1', { type: 'bet', amount: 100 }]]);
+    expect(short.legalMoves(0).minRaiseTo).toBe(130);
+    expect(short.act(0, { type: 'allin' }).ok).toBe(true);
+    expect(short.legalMoves(1).canRaise).toBe(false);
+  });
+
+  it('单次短码加注不重新开放，不能借全下再加注', () => {
+    const h = start(1000, 130, 1000);
+    play(h, [['0', { type: 'raise', amount: 100 }], ['1', { type: 'allin' }]]);
+    expect(h.legalMoves(2).canRaise).toBe(true);
+    play(h, [['2', { type: 'call' }]]);
+    expect(h.legalMoves(0)).toMatchObject({ canRaise: false, allInAmount: 0, callAmount: 30 });
+    expect(h.act(0, { type: 'raise', amount: 210 }).ok).toBe(false);
+    expect(h.act(0, { type: 'allin' }).ok).toBe(false);
+    play(h, [['0', { type: 'call' }]]);
+    expect(h.street).toBe('flop');
+  });
+
+  it('累计短码加注达到完整增量后恢复加注权', () => {
+    const h = start(130, 180, 1000, 1000);
+    play(h, [['3', { type: 'raise', amount: 100 }], ['0', { type: 'allin' }], ['1', { type: 'allin' }], ['2', { type: 'call' }]]);
+    expect(h.legalMoves(3)).toMatchObject({ canRaise: true, minRaiseTo: 260 });
+  });
+
+  it('盲注直接全下自动摊牌，只有实际差额需要跟注', () => {
+    for (const h of [start(10, 20), start(8, 500), start(100, 8)]) {
+      expect(h.isComplete).toBe(true);
+      expect(h.board).toHaveLength(5);
+    }
+    const short = start(100, 15);
+    expect(short.legalMoves(0)).toMatchObject({ callAmount: 5, canRaise: false, allInAmount: 0 });
+  });
+
+  it('未跟注的金额单独退回，输掉主池的长码不计胜', () => {
+    const h = start(1000, 100);
+    play(h, [['0', { type: 'allin' }], ['1', { type: 'call' }]]);
+    expect(h.showdown?.entries).toMatchObject([{ won: 0, refunded: 900 }, { won: 200, refunded: 0 }]);
+    expect(h.potView().total).toBe(200);
+    expect(h.players.map(p => p.stack)).toEqual([900, 200]);
+  });
+});
+
 describe('Hand: chip conservation fuzz', () => {
   it('1000 random hands conserve chips and terminate', () => {
     for (let seed = 1; seed <= 1000; seed++) {
       const rng = createRng(seed);
       const n = 2 + Math.floor(rng.next() * 5);
-      const players: HandPlayerInput[] = Array.from({ length: n }, (_, i) => P('P' + i, i, 100 + Math.floor(rng.next() * 900)));
+      const players: HandPlayerInput[] = Array.from({ length: n }, (_, i) => P('P' + i, i, 1 + Math.floor(rng.next() * 999)));
       const dealer = Math.floor(rng.next() * n);
       const h = new Hand(players, dealer, { sb: 10, bb: 20 }, rng, seed);
       h.start();
@@ -212,7 +268,7 @@ describe('Hand: chip conservation fuzz', () => {
         const legal = h.legalMoves(cur.seat);
         const r = rng.next();
         let move: Parameters<Hand['act']>[1];
-        if (r < 0.12) move = { type: 'fold' };
+        if (r < 0.12 && legal.canCall) move = { type: 'fold' };
         else if (legal.canCheck && r < 0.5) move = { type: 'check' };
         else if (r < 0.75) move = { type: 'call' };
         else if (r < 0.9) move = { type: 'raise', amount: legal.minRaiseTo };
@@ -228,8 +284,10 @@ describe('Hand: chip conservation fuzz', () => {
       }
       expect(h.players.reduce((s, p) => s + p.stack, 0), `seed ${seed} chips`).toBe(total);
       expect(h.showdown).not.toBeNull();
+      const posted = players.reduce((sum, p) => sum + Math.min(p.stack, p.seat === h.smallBlindSeat ? 10 : p.seat === h.bigBlindSeat ? 20 : 0), 0);
+      const paid = posted + h.actions.reduce((sum, a) => sum + a.amount, 0);
+      expect(h.showdown!.entries.reduce((sum, e) => sum + e.won + e.refunded, 0)).toBe(paid);
       if (!h.showdown!.uncontested) {
-        expect(h.showdown!.entries.reduce((s, e) => s + e.won, 0), `seed ${seed} won sum`).toBe(h.showdown!.entries.reduce((s, e) => s + e.won, 0));
         expect(h.board.length).toBe(5);
       }
     }

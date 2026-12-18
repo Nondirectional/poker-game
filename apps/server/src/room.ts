@@ -1,14 +1,16 @@
 import { pickFreeSeat } from '@poker/protocol';
-import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownInfo, BotStyle, BotDifficulty, Seat, RebuyRule, Street, ActionType } from '@poker/protocol';
-import { Hand, createRng, describeHand, handLabel, type HandPlayer } from '@poker/engine';
+import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownInfo, BotStyle, BotDifficulty, RebuyRule, Street, ActionType } from '@poker/protocol';
+import { Hand, createRng, handLabel, illegalReason } from '@poker/engine';
+import { describeAction, gameView } from './game-view';
 import { config } from './config';
-import { saveHand, upsertPlayer } from './db';
+import { saveHand, transaction, upsertPlayer } from './db';
 import { addBuyin, recordHandResults } from './auth';
 import { decide, textureOf, type DecisionContext, type BotPersona, type OpponentInfo } from './bot';
 import {
   applyHand,
   describeStats,
   inferRange,
+  isAggressive,
   rangeWidthText,
   type HandActionRow,
   type HandResultRow,
@@ -22,6 +24,9 @@ type Send = (msg: ServerMsg) => void;
 
 interface Occupant {
   player: RoomPlayer;
+  /** 仅通过 joined 私发，绝不放入公共的 RoomPlayer */
+  resumeKey: string | null;
+  handUserId: string | null;
   /** null = 机器人或已断线 */
   send: Send | null;
   /** 已登录账号的 user id；游客 / 机器人为 null */
@@ -56,71 +61,10 @@ function rotate<T>(arr: T[], k: number): T[] {
   return [...arr.slice(i), ...arr.slice(0, i)];
 }
 
-export function isLegal(move: PlayerMove, legal: Legal): boolean {
-  switch (move?.type) {
-    case 'fold':
-      return !legal.canCheck;
-    case 'check':
-      return legal.canCheck;
-    case 'call':
-      return legal.canCall;
-    case 'bet':
-      return legal.canBet && isFinite(move.amount) && move.amount >= legal.minRaiseTo && move.amount <= legal.maxRaiseTo;
-    case 'raise':
-      return legal.canRaise && isFinite(move.amount) && move.amount >= legal.minRaiseTo && move.amount <= legal.maxRaiseTo;
-    case 'allin':
-      return legal.allInAmount > 0;
-    default:
-      return false;
-  }
-}
-
-/** 给人类玩家的动作校验：返回具体原因，便于客户端提示 */
-export function illegalReason(move: PlayerMove, legal: Legal): string | null {
-  if (!move || typeof move.type !== 'string') return '动作格式错误';
-  switch (move.type) {
-    case 'fold':
-      return legal.canCheck ? '可以免费过牌，确定要弃牌？（请用过牌）' : null;
-    case 'check':
-      return legal.canCheck ? null : '当前无法过牌，需跟注';
-    case 'call':
-      return legal.canCall ? null : '无需跟注';
-    case 'bet':
-    case 'raise': {
-      if (typeof move.amount !== 'number' || !isFinite(move.amount)) return '下注金额无效';
-      if (move.type === 'bet' ? !legal.canBet : !legal.canRaise) return '当前不能加注';
-      if (move.amount < legal.minRaiseTo) return `至少加注到 ${legal.minRaiseTo}`;
-      if (move.amount > legal.maxRaiseTo) return '筹码不足';
-      return null;
-    }
-    case 'allin':
-      return legal.allInAmount > 0 ? null : '当前不能全下';
-    default:
-      return '未知动作';
-  }
-}
-
 export function fallbackMove(legal: Legal): PlayerMove {
   if (legal.canCheck) return { type: 'check' };
   if (legal.canCall) return { type: 'call' };
   return { type: 'fold' };
-}
-
-export function describeAction(type: PlayerMove['type'], amount: number): string {
-  switch (type) {
-    case 'fold':
-      return '弃牌';
-    case 'check':
-      return '过牌';
-    case 'call':
-      return amount > 0 ? `跟注 ${amount}` : '跟注';
-    case 'bet':
-      return `下注 ${amount}`;
-    case 'raise':
-      return `加注到 ${amount}`;
-    case 'allin':
-      return `全下 ${amount}`;
-  }
 }
 
 export class Room {
@@ -138,9 +82,9 @@ export class Room {
   /** 一手结束后「所有人已准备」时延迟几秒开下一手，让玩家看清摊牌结果 */
   private nextHandTimer: NodeJS.Timeout | null = null;
   private turnDeadline = 0;
-  private gen = 0;
+  private fullTurnDeadline = 0;
+  private botTurn: AbortController | null = null;
   private lastResult: ShowdownInfo | null = null;
-  private actionLog: Array<{ handNumber: number; seat: number; name: string; action: PlayerMove['type']; amount: number }> = [];
   private handHistory: string[] = [];
   /** 对手画像（按 playerId），跨手累计，用于范围推断与剥削 */
   private readonly opponents = new Map<string, OpponentStats>();
@@ -180,7 +124,7 @@ export class Room {
   }
 
   private alive(): Occupant[] {
-    return this.occupantList().filter((o) => o.player.stack > 0);
+    return this.occupantList().filter((o) => o.player.stack > 0 && (o.player.isBot || o.send !== null));
   }
 
   seatOf(playerId: string): number {
@@ -215,137 +159,8 @@ export class Room {
     return { default: config.startingStack, min, max, allowedDuringHand: true };
   }
 
-  /** 生成面向 viewerId 的个性化 GameState（其他人的手牌隐藏） */
-  /** 尚未开过牌时，用房间里的座位信息构造一个"空闲态"视图，让前端能渲染牌桌和座位 */
-  private idleState(viewerId: string | null): GameState {
-    const seats: Seat[] = [];
-    for (let i = 0; i < config.maxSeats; i++) {
-      const o = this.occupants[i];
-      seats.push({
-        index: i,
-        playerId: o?.player.id ?? null,
-        name: o?.player.name ?? null,
-        isBot: o?.player.isBot ?? false,
-        isHuman: o ? !o.player.isBot : false,
-        isYou: !!o && o.player.id === viewerId,
-        avatar: o?.player.avatar ?? null,
-        stack: o?.player.stack ?? 0,
-        committed: 0,
-        streetBet: 0,
-        folded: false,
-        allIn: false,
-        inHand: false,
-        cards: null,
-        revealedCards: null,
-        lastAction: null,
-        lastActionStreet: null,
-        isDealer: false,
-        isSb: false,
-        isBb: false,
-        wonAmount: 0,
-        isTurn: false,
-        timeLeft: null,
-      });
-    }
-    return {
-      handNumber: 0,
-      street: 'preflop',
-      board: [],
-      dealerIndex: -1,
-      sbIndex: null,
-      bbIndex: null,
-      blinds: { sb: this.sb, bb: this.bb },
-      currentBet: 0,
-      minRaise: this.bb,
-      actionSeat: null,
-      pots: { total: 0, main: 0, side: [] },
-      seats,
-      lastAction: null,
-      showdown: null,
-    };
-  }
-
-  gameState(viewerId: string | null): GameState | null {
-    const h = this.hand;
-    if (!h) return this.idleState(viewerId);
-    const live = !h.isComplete;
-    const seats: Seat[] = [];
-    for (let i = 0; i < config.maxSeats; i++) {
-      const o = this.occupants[i];
-      const hp: HandPlayer | undefined = h.playerAt(i);
-      const isYou = o !== null && o !== undefined && o.player.id === viewerId;
-      let cards: [string, string] | null = null;
-      let revealed: [string, string] | null = null;
-      if (hp) {
-        if (isYou) cards = [hp.cards[0]!, hp.cards[1]!];
-        const showAll = !live && !hp.folded;
-        if (showAll) revealed = [hp.cards[0]!, hp.cards[1]!];
-      }
-      seats.push({
-        index: i,
-        playerId: o?.player.id ?? null,
-        name: o?.player.name ?? null,
-        isBot: o?.player.isBot ?? false,
-        isHuman: o ? !o.player.isBot : false,
-        isYou,
-        avatar: o?.player.avatar ?? null,
-        // 牌局进行中显示本手内的实时筹码；摊牌后 hp.stack 是旧值，显示房间余额（可能已补码）
-        stack: hp ? (live ? hp.stack : o?.player.stack ?? hp.stack) : (o?.player.stack ?? 0),
-        committed: hp?.committed ?? 0,
-        streetBet: hp?.streetBet ?? 0,
-        folded: hp ? hp.folded : false,
-        // 手牌结束后所有玩家都不再"在局"：前端据此显示"准备/补码"而不是继续等待；ALL-IN 标签也只在牌局进行中有意义
-        allIn: live ? (hp?.allIn ?? false) : false,
-        inHand: live && hp !== undefined,
-        cards,
-        revealedCards: revealed,
-        lastAction: null,
-        lastActionStreet: null,
-        isDealer: h.dealerSeat === i,
-        isSb: h.smallBlindSeat === i,
-        isBb: h.bigBlindSeat === i,
-        wonAmount: 0,
-        isTurn: false,
-        timeLeft: null,
-      });
-    }
-    for (const hp of h.players) {
-      if (hp.lastAction) {
-        seats[hp.seat]!.lastAction = describeAction(hp.lastAction.action, hp.lastAction.action === 'bet' || hp.lastAction.action === 'raise' ? hp.lastAction.streetTotal : hp.lastAction.amount);
-        seats[hp.seat]!.lastActionStreet = hp.lastAction.street;
-      }
-    }
-    if (this.lastResult) {
-      for (const r of this.lastResult.results) if (seats[r.seat]) seats[r.seat]!.wonAmount = r.won;
-    }
-    const cur = h.current;
-    let actionSeat: number | null = null;
-    if (cur && live) {
-      actionSeat = h.seatOf(cur.id);
-      const s = actionSeat !== null ? seats[actionSeat] : undefined;
-      if (s) {
-        s.isTurn = true;
-        s.timeLeft = this.turnDeadline > 0 ? Math.max(0, Math.ceil((this.turnDeadline - Date.now()) / 1000)) : null;
-      }
-    }
-    const last = h.actions.at(-1);
-    const lastSeat = last ? h.seatOf(last.playerId) : null;
-    return {
-      handNumber: this.handNumber,
-      street: h.street,
-      board: [...h.board],
-      dealerIndex: h.dealerSeat,
-      sbIndex: h.smallBlindSeat,
-      bbIndex: h.bigBlindSeat,
-      blinds: { sb: this.sb, bb: this.bb },
-      currentBet: h.currentBet,
-      minRaise: h.minRaise,
-      actionSeat,
-      pots: h.potView(),
-      seats,
-      lastAction: last && lastSeat !== null ? { ...last, seat: lastSeat } : null,
-      showdown: this.lastResult,
-    };
+  gameState(viewerId: string | null): GameState {
+    return gameView(this.roomState(), this.hand, this.lastResult, viewerId, this.turnDeadline);
   }
 
   // ---------------------------------------------------------------------
@@ -357,7 +172,7 @@ export class Room {
     if (existing) return existing.player;
     if (this.occupantList().length + this.standing.length >= config.maxSeats) throw new UserFacingError('房间已满');
     const p: RoomPlayer = { id: playerId, name, avatar, seat: -1, stack: 0, connected: true, isBot: false, style: null, difficulty: null, ready: false };
-    this.standing.push({ player: p, send: null, userId: null, handStart: null });
+    this.standing.push({ player: p, resumeKey: randomCode(32), handUserId: null, send: null, userId: null, handStart: null });
     if (!this.hostId) this.hostId = playerId;
     return p;
   }
@@ -370,7 +185,7 @@ export class Room {
     o.player.avatar = avatar;
     upsertPlayer(o.player.id, name, avatar);
     this.broadcastRoom();
-    if (this.hand && !this.hand.isComplete) this.pushState();
+    this.pushState();
   }
 
   /** 每手结算完成后的回调（用于推送排行榜） */
@@ -389,11 +204,27 @@ export class Room {
       .map((o) => ({ occupant: o, userId: o.userId! }));
   }
 
+  resumeKeyFor(playerId: string): string {
+    const key = this.findOccupant(playerId)?.resumeKey;
+    if (!key) throw new UserFacingError('无法恢复座位');
+    return key;
+  }
+
+  canResume(playerId: string, key: string, userId: string | null): boolean {
+    const o = this.findOccupant(playerId);
+    return !!o?.resumeKey && key === o.resumeKey && o.userId === userId;
+  }
+
   attach(playerId: string, send: Send): void {
     const o = this.findOccupant(playerId);
     if (!o) throw new UserFacingError('不在房间中');
+    if (o.player.isBot) throw new UserFacingError('无法恢复座位');
+    if (this.cleanupTimer) clearTimeout(this.cleanupTimer);
+    this.cleanupTimer = null;
     o.send = send;
     o.player.connected = true;
+    if (this.hand?.current?.id === playerId) this.setTurnTimer(this.hand.current.seat, true);
+    this.roomChanged();
   }
 
   detach(playerId: string): void {
@@ -401,16 +232,9 @@ export class Room {
     if (o) {
       o.send = null;
       o.player.connected = false;
-      // 若正轮到该玩家行动，把等待时间缩短为断线自动行动时长
-      const seat = this.seatOf(playerId);
-      const h = this.hand;
-      if (seat >= 0 && h && !h.isComplete && h.actionSeat === seat) {
-        this.turnDeadline = Math.min(this.turnDeadline, Date.now() + config.disconnectedActionSec * 1000);
-        if (this.actionTimer) clearTimeout(this.actionTimer);
-        const s = seat;
-        this.actionTimer = setTimeout(() => this.onTimeout(s), Math.max(0, this.turnDeadline - Date.now()));
-      }
-      this.broadcastRoom();
+      o.player.ready = false;
+      if (this.hand?.current?.id === playerId) this.setTurnTimer(this.hand.current.seat, false);
+      this.roomChanged();
     }
     this.maybeCleanup();
   }
@@ -425,6 +249,7 @@ export class Room {
     const o = this.findOccupant(playerId);
     if (!o) throw new UserFacingError('不在房间中');
     if (this.seatOf(playerId) >= 0) throw new UserFacingError('已经入座');
+    if (!Number.isInteger(seat)) throw new UserFacingError('座位无效');
     if (seat < 0) {
       seat = this.pickFreeSeat();
       if (seat < 0) throw new UserFacingError('没有空座位');
@@ -437,13 +262,11 @@ export class Room {
     this.occupants[seat] = o;
     upsertPlayer(o.player.id, o.player.name, o.player.avatar);
     if (o.userId) addBuyin(o.userId, config.startingStack);
-    this.broadcastRoom();
-    // 中途入座的玩家需要拿到带 isYou 的最新牌局视图
-    this.pushState();
+    this.roomChanged();
     return seat;
   }
 
-  /** 站起（离开座位，筹码保留在 RoomPlayer 上但不再参与） */
+  /** 站起后退出座位，再次入座时重新买入。 */
   standUp(playerId: string): void {
     const seat = this.seatOf(playerId);
     if (seat < 0) return;
@@ -451,10 +274,11 @@ export class Room {
     if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束');
     this.occupants[seat] = null;
     o.player.seat = -1;
+    o.player.ready = false;
     o.player.stack = 0;
     this.standing.push(o);
     this.reassignHostIfNeeded();
-    this.broadcastRoom();
+    this.roomChanged();
   }
 
   /** 离开房间 */
@@ -465,8 +289,8 @@ export class Room {
       this.occupants[seat] = null;
     }
     this.standing = this.standing.filter((o) => o.player.id !== playerId);
-    if (this.hostId === playerId) this.hostId = this.occupantList()[0]?.player.id ?? this.standing[0]?.player.id ?? null;
-    this.broadcastRoom();
+    this.reassignHostIfNeeded();
+    this.roomChanged();
     this.maybeCleanup();
   }
 
@@ -497,13 +321,12 @@ export class Room {
     o.player.stack += n;
     if (o.userId) addBuyin(o.userId, n);
     this.notice(`${o.player.name} 重新买入 ${n}，当前 ${o.player.stack}`);
-    this.broadcastRoom();
-    // hand 已结束时 hp.stack 是旧值，前端座位显示以 game_state 为准，必须重新推送
-    this.pushState();
+    this.roomChanged();
   }
 
   addBot(seat: number, style: BotStyle, difficulty: BotDifficulty): RoomPlayer {
     // 手牌进行中也允许添加：机器人在下一手加入
+    if (!Number.isInteger(seat)) throw new UserFacingError('座位无效');
     if (seat < 0) {
       seat = this.pickFreeSeat();
       if (seat < 0) throw new UserFacingError('没有空座位');
@@ -511,6 +334,8 @@ export class Room {
     if (seat >= config.maxSeats) throw new UserFacingError('座位不存在');
     if (this.occupants[seat]) throw new UserFacingError('座位已有人');
     const id = 'bot_' + randomCode(8);
+    if (typeof style !== 'string' || typeof difficulty !== 'string'
+        || !Object.hasOwn(BOT_NAMES, style) || !Object.hasOwn(DIFF_CN, difficulty)) throw new UserFacingError('机器人设置无效');
     const names = BOT_NAMES[style];
     const usedNames = new Set(this.players().map((o) => o.name));
     const usedAvatars = new Set(this.players().map((o) => o.avatar));
@@ -537,8 +362,8 @@ export class Room {
       difficulty,
       ready: true,
     };
-    this.occupants[seat] = { player: p, send: null, userId: null, handStart: null };
-    this.broadcastRoom();
+    this.occupants[seat] = { player: p, resumeKey: null, handUserId: null, send: null, userId: null, handStart: null };
+    this.roomChanged();
     return p;
   }
 
@@ -547,16 +372,16 @@ export class Room {
     if (!o || !o.player.isBot) return;
     if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束');
     this.occupants[seat] = null;
-    this.broadcastRoom();
+    this.roomChanged();
   }
 
   setBlinds(playerId: string, sb: number, bb: number): void {
     if (this.hostId !== playerId) throw new UserFacingError('只有房主可以设置盲注');
     if (this.inProgress) throw new UserFacingError('手牌进行中');
-    if (!Number.isInteger(sb) || !Number.isInteger(bb) || sb <= 0 || bb <= 0 || sb > bb) throw new UserFacingError('盲注无效');
+    if (!Number.isSafeInteger(sb) || !Number.isSafeInteger(bb) || sb <= 0 || bb <= 0 || sb > bb) throw new UserFacingError('盲注无效');
     this.sb = sb;
     this.bb = bb;
-    this.broadcastRoom();
+    this.roomChanged();
   }
 
   /** 真人「准备 / 开始下一手」：不自动开局，等所有入座的在线真人都点了准备才发下一手 */
@@ -567,24 +392,25 @@ export class Room {
     if (o.player.isBot) return;
     // 还在这手牌里的玩家不能提前准备（中途入座看牌的可以）
     if (this.inProgress && this.hand!.playerAt(seat)) throw new UserFacingError('本手牌尚未结束');
+    if (o.player.stack <= 0) throw new UserFacingError('请先补码');
     o.player.ready = true;
-    this.broadcastRoom();
-    this.tryStartWhenReady();
+    this.roomChanged();
   }
 
-  /** 所有人座的在线真人已准备 → 立刻开下一手；否则等最后一个人点「准备」 */
-  private tryStartWhenReady(): void {
-    if (this.inProgress) return;
+  private roomChanged(): void {
+    if (this.tryStartWhenReady()) return;
+    this.broadcastRoom();
+    this.pushState();
+  }
+
+  /** 只有已连接、已入座且有筹码的真人需要准备。 */
+  private tryStartWhenReady(): boolean {
+    if (this.inProgress || this.nextHandTimer) return false;
     const alive = this.alive();
-    if (alive.length < 2) return;
-    const mustReady = this.occupantList().filter((o) => !o.player.isBot && o.send !== null && o.player.stack > 0);
-    if (mustReady.length === 0) return;
-    if (mustReady.some((o) => !o.player.ready)) return;
-    try {
-      this.beginHand();
-    } catch (e) {
-      console.warn('[room] 开始下一手失败:', (e as Error).message);
-    }
+    const humans = alive.filter(o => !o.player.isBot);
+    if (alive.length < 2 || !humans.length || humans.some(o => !o.player.ready)) return false;
+    this.beginHand(alive);
+    return true;
   }
 
   /** 系统提示（补码等）：进牌局记录，不进聊天框——聊天框只允许真人发言 */
@@ -603,31 +429,32 @@ export class Room {
   private reassignHostIfNeeded(): void {
     const cur = this.hostId ? this.findOccupant(this.hostId) : null;
     if (cur && !cur.player.isBot) return;
-    this.hostId = this.humans()[0]?.player.id ?? null;
+    this.hostId = this.humans().find(o => o.send)?.player.id ?? this.humans()[0]?.player.id ?? null;
   }
 
   // ---------------------------------------------------------------------
   // 手牌流程
   // ---------------------------------------------------------------------
 
-  private beginHand(): void {
-    const alive = this.alive();
-    if (alive.length < 2) throw new UserFacingError('至少需要 2 名有筹码的玩家');
+  private beginHand(alive: Occupant[]): void {
     this.clearTimers();
     // 准备标记只在开局前有效，这一手结束后需要重新点「准备」
     for (const o of this.occupantList()) if (!o.player.isBot) o.player.ready = false;
-    this.broadcastRoom();
-    this.gen++;
     this.handNumber++;
     this.lastResult = null;
     this.handHistory = [];
     const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
-    for (const o of alive) o.handStart = o.player.stack;
+    for (const o of alive) {
+      o.handStart = o.player.stack;
+      o.handUserId = o.userId;
+    }
     const inputs = alive.map((o) => ({ id: o.player.id, name: o.player.name, stack: o.player.stack, seat: this.seatOf(o.player.id), isBot: o.player.isBot }));
     const dealerSeat = this.pickDealer(inputs.map((i) => i.seat));
     this.hand = new Hand(inputs, dealerSeat, { sb: this.sb, bb: this.bb }, createRng(seed), this.handNumber);
     this.hand.start();
     this.seed = seed;
+    if (this.hand.isComplete) return this.finishHand();
+    this.broadcastRoom();
     this.scheduleNext();
   }
 
@@ -636,13 +463,14 @@ export class Room {
   private pickDealer(seats: number[]): number {
     if (this.handNumber === 1 || seats.length < 2) return seats[Math.floor(Math.random() * seats.length)]!;
     const prev = this.hand ? this.hand.dealerSeat : -1;
-    const idx = seats.indexOf(prev);
-    return seats[(idx + 1) % seats.length]!;
+    return seats.find(s => s > prev) ?? seats[0]!;
   }
 
   private pushState(): void {
-    for (const o of this.occupantList()) if (o.send) o.send({ type: 'game_state', state: this.gameState(o.player.id)! });
-    for (const s of this.standing) if (s.send) s.send({ type: 'game_state', state: this.gameState(s.player.id)! });
+    const room = this.roomState();
+    for (const o of this.humans()) {
+      o.send?.({ type: 'game_state', state: gameView(room, this.hand, this.lastResult, o.player.id, this.turnDeadline) });
+    }
   }
 
   private broadcast(msg: ServerMsg): void {
@@ -652,7 +480,15 @@ export class Room {
 
   private broadcastRoom(): void {
     this.broadcast({ type: 'room_state', room: this.roomState() });
-    if (!this.hand) this.pushState();
+  }
+
+  /** 暂时断线缩短等待，恢复后沿用原始截止时间，刷新页面不会续时。 */
+  private setTurnTimer(seat: number, connected: boolean): void {
+    if (this.actionTimer) clearTimeout(this.actionTimer);
+    this.turnDeadline = connected
+      ? this.fullTurnDeadline
+      : Math.min(this.fullTurnDeadline, Date.now() + config.disconnectedActionSec * 1000);
+    this.actionTimer = setTimeout(() => this.onTimeout(seat), Math.max(0, this.turnDeadline - Date.now()));
   }
 
   /** 当前该谁行动；若是机器人则调度其决策 */
@@ -666,24 +502,29 @@ export class Room {
     if (seat === null) return;
     const o = this.occupants[seat];
     if (!o) return;
-    this.turnDeadline = Date.now() + config.actionTimeoutSec * 1000;
+    this.fullTurnDeadline = Date.now() + config.actionTimeoutSec * 1000;
+    this.setTurnTimer(seat, o.player.isBot || o.send !== null);
     if (o.player.isBot) {
-      const gen = this.gen;
+      this.botTurn = new AbortController();
+      const { signal } = this.botTurn;
       // 用 LLM 时本身就有真实思考耗时，只需极短的"坐姿延迟"；纯规则时才加拟人停顿
       const think = shouldUseLlm(o.player.difficulty ?? 'normal')
         ? 150 + Math.random() * 250
         : config.botThinkMinMs + Math.random() * (config.botThinkMaxMs - config.botThinkMinMs);
-      this.botTimer = setTimeout(() => void this.runBot(seat!, gen), think);
-    } else if (o.send === null) {
-      // 断线玩家：快速自动过牌/跟注，避免整桌等待
-      this.actionTimer = setTimeout(() => this.onTimeout(seat!), config.disconnectedActionSec * 1000);
-    } else {
-      this.actionTimer = setTimeout(() => this.onTimeout(seat!), config.actionTimeoutSec * 1000);
+      this.botTimer = setTimeout(() => {
+        void this.runBot(seat, signal).catch((error) => {
+          if (signal.aborted) return;
+          console.warn('[bot] 决策失败，使用默认动作', error);
+          this.onTimeout(seat);
+        });
+      }, think);
     }
     this.pushState();
   }
 
   private clearTurnTimers(): void {
+    this.botTurn?.abort();
+    this.botTurn = null;
     if (this.actionTimer) clearTimeout(this.actionTimer);
     this.actionTimer = null;
     if (this.botTimer) clearTimeout(this.botTimer);
@@ -701,26 +542,25 @@ export class Room {
     if (!h || h.isComplete) return;
     const cur = h.current;
     if (!cur || h.seatOf(cur.id) !== seat) return;
-    this.applyMove(seat, fallbackMove(h.legalMoves(seat)), 'timeout');
+    this.applyMove(seat, fallbackMove(h.legalMoves(seat)));
   }
 
-  private async runBot(seat: number, gen: number): Promise<void> {
+  private async runBot(seat: number, signal: AbortSignal): Promise<void> {
     const h = this.hand;
-    if (!h || h.isComplete || gen !== this.gen) return;
+    if (!h || h.isComplete || signal.aborted) return;
     const cur = h.current;
     if (!cur || h.seatOf(cur.id) !== seat) return;
     const persona: BotPersona = { style: cur.isBot ? this.occupants[seat]?.player.style ?? 'tag' : 'tag', difficulty: this.occupants[seat]?.player.difficulty ?? 'normal' };
-    const { decision, thinkMs } = await decide(this.decisionContext(seat), persona);
+    const { decision, thinkMs } = await decide(this.decisionContext(seat), persona, signal);
     if (config.logBots) {
       const mv = decision.move.type === 'bet' || decision.move.type === 'raise' ? `${decision.move.type} ${decision.move.amount}` : decision.move.type;
       console.log(`[bot] ${cur.name}(${persona.style}/${persona.difficulty}) ${decision.source} eq=${(decision.equity * 100).toFixed(0)}% -> ${mv} ${thinkMs}ms`);
     }
-    if (gen !== this.gen || this.hand !== h || h.isComplete) return;
+    if (signal.aborted || this.hand !== h || h.isComplete) return;
     const cur2 = h.current;
     if (!cur2 || h.seatOf(cur2.id) !== seat) return;
     const legal = h.legalMoves(seat);
-    const move = isLegal(decision.move, legal) ? decision.move : fallbackMove(legal);
-    this.applyMove(seat, move, 'bot');
+    this.applyMove(seat, illegalReason(decision.move, legal) ? fallbackMove(legal) : decision.move);
   }
 
   /** 引擎动作记录 → 带"动作时面对的下注额"的序列 */
@@ -777,7 +617,7 @@ export class Room {
       });
 
     const preflopActs = seq.filter((s) => s.street === 'preflop');
-    const preflopRaises = preflopActs.filter((a) => a.action === 'raise' || a.action === 'bet' || a.action === 'allin').length;
+    const preflopRaises = preflopActs.filter(isAggressive).length;
     const preflopLimpers = preflopActs.filter((a) => a.action === 'call' && a.facing <= this.bb).length;
     const streetIdx = { preflop: 0, flop: 1, turn: 2, river: 3, showdown: 3 }[h.street] ?? 0;
 
@@ -848,29 +688,18 @@ export class Room {
     if (seat < 0) throw new UserFacingError('你尚未入座');
     const cur = h.current;
     if (!cur || h.seatOf(cur.id) !== seat) throw new UserFacingError('还没轮到你');
-    const legal = h.legalMoves(seat);
-    const reason = illegalReason(move, legal);
-    if (reason) throw new UserFacingError(reason);
-    this.applyMove(seat, move, 'human');
+    this.applyMove(seat, move);
   }
 
-  private applyMove(seat: number, move: PlayerMove, who: 'human' | 'bot' | 'timeout'): void {
+  private applyMove(seat: number, move: PlayerMove): void {
     const h = this.hand!;
     const p = h.playerAt(seat)!;
-    const stackBefore = p.stack;
-    const committedBefore = p.committed;
     const res = h.act(seat, move);
-    if (!res.ok) {
-      move = fallbackMove(h.legalMoves(seat));
-      h.act(seat, move);
-    }
-    const after = h.playerAt(seat)!;
-    // 手牌在此动作后结束的话引擎已把赢额计入 stack，此时用本街下注差值算实际投入
-    const paid = h.isComplete ? Math.max(0, after.committed - committedBefore) : stackBefore - after.stack;
-    const text = describeAction(move.type, move.type === 'bet' || move.type === 'raise' ? move.amount : move.type === 'allin' ? after.streetBet : paid);
+    if (!res.ok) throw new UserFacingError(res.error);
+    const { action, amount, streetTotal } = p.lastAction!;
+    const text = describeAction(action, action === 'call' ? amount : streetTotal);
     this.handHistory.push(`${p.name}: ${text}`);
-    this.actionLog.push({ handNumber: this.handNumber, seat, name: p.name, action: move.type, amount: paid });
-    this.broadcast({ type: 'action_log', handNumber: this.handNumber, seat, name: p.name, action: move.type, amount: paid, text });
+    this.broadcast({ type: 'action_log', handNumber: this.handNumber, seat, name: p.name, action, amount, text });
     if (h.isComplete) this.finishHand();
     else this.scheduleNext();
   }
@@ -878,7 +707,7 @@ export class Room {
   private finishHand(): void {
     const h = this.hand!;
     this.clearTimers();
-    this.turnDeadline = 0;
+    this.turnDeadline = this.fullTurnDeadline = 0;
     const results: ShowdownInfo['results'] = h.showdown
       ? h.showdown.entries.map((e) => ({
           seat: e.seat,
@@ -889,6 +718,7 @@ export class Room {
           handName: e.detail ? e.detail.name : '',
           best5: e.detail ? e.detail.best5 : [],
           won: e.won,
+          refunded: e.refunded,
         }))
       : [];
     const winnerSeat = h.showdown ? (h.showdown.uncontested ? h.showdown.entries.find((e) => e.won > 0)?.seat ?? null : null) : null;
@@ -896,23 +726,43 @@ export class Room {
     // 已登录真人：累计手数 / 胜场 / 本手盈亏到账号（盈亏 = 结束筹码 - 开始筹码，与补码无关，因为补码只发生在未参与本手时）
     const settled: Array<{ userId: string; won: boolean; net: number }> = [];
     const netBySeat = new Map<number, number>();
+    const seats = h.players.map(hp => {
+      const o = this.occupants[hp.seat]!;
+      return {
+        seat: hp.seat, playerId: hp.id, name: hp.name, isBot: hp.isBot,
+        startStack: o.handStart, stack: hp.stack, isDealer: hp.seat === h.dealerSeat,
+        style: o.player.style, difficulty: o.player.difficulty,
+      };
+    });
     for (const hp of h.players) {
       const o = this.occupants[hp.seat];
       if (!o) continue;
       o.player.stack = hp.stack;
       const net = o.handStart !== null ? hp.stack - o.handStart : 0;
       netBySeat.set(hp.seat, net);
-      if (o.userId && o.handStart !== null) {
-        settled.push({ userId: o.userId, won: results.some((r) => r.seat === hp.seat && r.won > 0), net });
+      if (o.handUserId && o.handStart !== null) {
+        settled.push({ userId: o.handUserId, won: results.some((r) => r.seat === hp.seat && r.won > 0), net });
       }
       o.handStart = null;
+      o.handUserId = null;
     }
-    if (settled.length) {
-      try {
-        recordHandResults(settled);
-      } catch (e) {
-        console.warn('[room] 记录账号战绩失败:', (e as Error).message);
-      }
+    try {
+      transaction(() => {
+        saveHand({
+          roomCode: this.code,
+          handNumber: h.handNumber,
+          seed: this.seed,
+          board: h.board,
+          blinds: h.blinds,
+          seats,
+          actions: h.actions.map(a => ({ ...a, seat: h.seatOf(a.playerId) })),
+          showdown: { pots: h.showdown?.pots, entries: results, uncontested: h.showdown?.uncontested },
+        });
+        if (settled.length) recordHandResults(settled);
+      });
+    } catch (error) {
+      console.error('[room] 牌谱与战绩写入失败', error);
+      this.notice('本手牌谱和战绩未能保存');
     }
     // 更新对手画像：跨手累计的入池率、加注率、翻后激进度、遇注弃牌率等
     try {
@@ -932,7 +782,7 @@ export class Room {
         return {
           playerId: hp.id,
           sawFlop: h.board.length > 0 && !foldedPreflop,
-          wentToShowdown: !!h.showdown && !h.showdown.uncontested && h.showdown.entries.some((e) => e.playerId === hp.id),
+          wentToShowdown: !!h.showdown && !h.showdown.uncontested && !hp.folded,
           won: results.find((r) => r.seat === hp.seat)?.won ?? 0,
           net: netBySeat.get(hp.seat) ?? 0,
         };
@@ -942,21 +792,6 @@ export class Room {
       console.warn('[room] 更新对手画像失败:', (e as Error).message);
     }
     this.botsRebuy();
-    saveHand({
-      roomCode: this.code,
-      handNumber: this.handNumber,
-      seed: this.seed,
-      board: [...h.board],
-      blinds: { sb: this.sb, bb: this.bb },
-      seats: this.occupantList().map((o) => ({ seat: o.player.seat, playerId: o.player.id, name: o.player.name, stack: o.player.stack, isBot: o.player.isBot, style: o.player.style ?? null, difficulty: o.player.difficulty ?? null })),
-      actions: this.actionLog.filter((a) => a.handNumber === this.handNumber).map((a) => ({ seat: a.seat, playerId: this.occupants[a.seat]?.player.id ?? '', action: a.action, amount: a.amount })),
-      showdown: h.showdown
-        ? {
-            pots: h.showdown.pots.map((pt) => ({ amount: pt.amount, eligible: [...pt.eligible] })),
-            entries: h.showdown.entries.map((e) => ({ playerId: e.playerId, seat: e.seat, won: e.won, handName: e.detail?.name ?? null, cards: e.cards ? [e.cards[0]!, e.cards[1]!] : null })),
-          }
-        : null,
-    });
     this.pushState();
     this.broadcastRoom();
     if (this.onSettle) {
@@ -968,11 +803,10 @@ export class Room {
     }
     // 摊牌后多停留几秒让玩家看清结果；期间所有真人点了「准备」就自动开下一手
     if (this.nextHandTimer) clearTimeout(this.nextHandTimer);
-    const delay = h.showdown ? 6000 : 3000;
     this.nextHandTimer = setTimeout(() => {
       this.nextHandTimer = null;
       this.tryStartWhenReady();
-    }, delay);
+    }, 6000);
   }
 
   /**
@@ -993,7 +827,7 @@ export class Room {
   }
 
   maybeCleanup(): void {
-    if (this.humans().every((o) => o.send === null) && this.humans().length >= 0) {
+    if (this.humans().every((o) => o.send === null)) {
       // 没有任何已连接的人类 → 延迟清理（给重连留 30 秒）
       if (this.cleanupTimer) return;
       this.cleanupTimer = setTimeout(() => {

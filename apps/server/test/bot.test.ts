@@ -1,15 +1,16 @@
-import { describe, it, expect } from 'vitest';
-import type { Card, BotStyle, BotDifficulty, Street } from '@poker/protocol';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { config } from '../src/config';
+import { llmDecision } from '../src/llm';
+import type { Card, BotStyle, BotDifficulty } from '@poker/protocol';
 import { createRng } from '@poker/engine';
-import { ruleFromEquity, ruleDecision, type DecisionContext, type OpponentInfo } from '../src/bot';
+import { decide, ruleFromEquity, ruleDecision, type DecisionContext, type OpponentInfo } from '../src/bot';
 import { inferRange } from '../src/opponents';
-import type { Range } from '@poker/engine';
 
 const STYLES: BotStyle[] = ['tag', 'lag', 'calling-station', 'maniac'];
 const DIFFS: BotDifficulty[] = ['easy', 'normal', 'hard'];
 
 function mkCtx(opts: {
-  street: Street;
+  street: DecisionContext['street'];
   board: Card[];
   hole: [Card, Card];
   pot: number;
@@ -23,7 +24,6 @@ function mkCtx(opts: {
 }): DecisionContext {
   const bb = 20;
   const villains: OpponentInfo[] = [];
-  const empty: Range = new Map();
   for (let i = 0; i < (opts.villains ?? 2); i++) {
     villains.push({
       seat: i + 1,
@@ -43,7 +43,6 @@ function mkCtx(opts: {
       rangeText: '较宽（约 25% 手牌）',
     });
   }
-  void empty;
   return {
     hole: opts.hole,
     board: opts.board,
@@ -56,7 +55,6 @@ function mkCtx(opts: {
     minRaiseTo: opts.currentBet === 0 ? bb : opts.currentBet + bb,
     maxRaiseTo: opts.committed + opts.stack,
     canCheck: opts.canCheck,
-    canCall: opts.toCall > 0,
     canBet: opts.currentBet === 0,
     canRaise: opts.currentBet > 0,
     stack: opts.stack,
@@ -66,7 +64,6 @@ function mkCtx(opts: {
     opponentsInHand: villains.length,
     position: opts.pos ?? 'btn',
     isHeadsUp: villains.length === 1,
-    positionNote: '',
     history: '',
     handLabel: 'AKs',
     bb,
@@ -76,12 +73,11 @@ function mkCtx(opts: {
     wetness: 0.2,
     boardPaired: false,
     villains,
-    opponentStyles: [],
-    opponentPlans: [],
+    opponentStyles: '',
   };
 }
 
-/** 与 room.ts 的 isLegal 等价的合法性检查 */
+/** 对规则机器人输出的独立检查 */
 function legal(ctx: DecisionContext, move: { type: string; amount?: number }): string | null {
   const amt = move.amount ?? 0;
   switch (move.type) {
@@ -90,7 +86,7 @@ function legal(ctx: DecisionContext, move: { type: string; amount?: number }): s
     case 'check':
       return ctx.canCheck ? null : '不能过牌';
     case 'call':
-      return ctx.canCall ? null : '不能跟注';
+      return ctx.toCall > 0 ? null : '不能跟注';
     case 'bet':
       if (!ctx.canBet) return '不能下注';
       return amt >= ctx.minRaiseTo && amt <= ctx.maxRaiseTo ? null : `下注额非法 ${amt}`;
@@ -127,7 +123,7 @@ describe('ruleFromEquity：合法性', () => {
   it('任意风格/难度/牌面下产出的动作都合法', () => {
     const rng = createRng(12345);
     let checked = 0;
-    for (const street of ['preflop', 'flop', 'turn', 'river'] as Street[]) {
+    for (const street of ['preflop', 'flop', 'turn', 'river'] as const) {
       const board = BOARDS[street === 'preflop' ? 0 : street === 'flop' ? 1 : street === 'turn' ? 3 : 4]!;
       for (const hole of HOLES) {
         for (const toCall of [0, 20, 60, 200, 800]) {
@@ -179,7 +175,7 @@ describe('ruleFromEquity：合法性', () => {
       const m = ruleFromEquity(ctx, 'maniac', 'normal', 0.03 + (i % 10) * 0.005).move;
       if (m.type === 'bet' || m.type === 'allin') {
         bets++;
-        maxBet = Math.max(maxBet, m.amount ?? ctx.stack);
+        maxBet = Math.max(maxBet, m.type === 'bet' ? m.amount : ctx.stack);
       }
     }
     expect(bets).toBeGreaterThan(0);
@@ -237,5 +233,71 @@ describe('ruleFromEquity：合法性', () => {
     const d = ruleDecision(ctx, 'lag', 'hard');
     expect(legal(ctx, d.move)).toBeNull();
     expect(d.equity).toBeGreaterThan(0.3);
+  });
+});
+
+describe('机器人外部决策', () => {
+  const ctx = mkCtx({
+    street: 'preflop', board: [], hole: ['As', 'Kd'], pot: 30, toCall: 10,
+    currentBet: 20, stack: 1990, committed: 10, canCheck: false,
+  });
+  const original = { ...config.llm };
+  const persona = { style: 'tag', difficulty: 'normal' } as const;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Object.assign(config.llm, { noAuth: true, apiKey: '', model: 'test', timeoutMs: 50 });
+  });
+  afterEach(() => {
+    Object.assign(config.llm, original);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('非字符串动作回退到规则决策', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ choices: [{ message: { content: '{"action":1}' } }] }));
+    expect((await decide(ctx, persona)).decision.source).toBe('rule');
+  });
+
+  it('二次请求和响应正文共用预算，超时后释放并发名额', async () => {
+    const fetch = vi.fn()
+      .mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return Response.json({ choices: [{ message: { reasoning: 'test' } }] });
+      })
+      .mockImplementationOnce(async (_url, { signal }) => ({
+        ok: true,
+        json: () => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+      }))
+      .mockImplementation(async () => Response.json({ choices: [{ message: { content: '{"action":"call"}' } }] }));
+    vi.stubGlobal('fetch', fetch);
+    const request = () => llmDecision(ctx, 'tag', 'normal', 0.5);
+    const pending = request();
+    await vi.advanceTimersByTimeAsync(51);
+    expect(await pending).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await request())?.move.type).toBe('call');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('排队的机器人取消后不再发请求', async () => {
+    const fetch = vi.fn(async (_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const cancel = new AbortController();
+    const busy = Array.from({ length: config.llm.maxParallel }, () =>
+      llmDecision(ctx, 'tag', 'normal', 0.5, undefined, cancel.signal));
+    const queue = new AbortController();
+    const queued = llmDecision(ctx, 'tag', 'normal', 0.5, undefined, queue.signal);
+    await vi.advanceTimersByTimeAsync(1);
+    queue.abort();
+    expect(await queued).toBeNull();
+    cancel.abort();
+    await Promise.all(busy);
+    expect(fetch).toHaveBeenCalledTimes(config.llm.maxParallel);
   });
 });

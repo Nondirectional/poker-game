@@ -5,7 +5,7 @@
   "packageManager": "pnpm@11.7.0",
   "engines": { "node": ">=22.5" },
   "scripts": {
-    "dev": "pnpm --filter @poker/server dev",
+    "dev": "pnpm --filter @poker/web build && pnpm --filter @poker/server dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",

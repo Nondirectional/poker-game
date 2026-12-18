@@ -8,5 +8,5 @@
       "@poker/protocol": ["../../packages/protocol/src/index.ts"]
     }
   },
-  "include": ["src"]
+  "include": ["src", "test"]
 }

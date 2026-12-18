@@ -76,6 +76,17 @@ const insertHand = db.prepare(
   'INSERT INTO hands (room_code, hand_number, seed, board, blinds_sb, blinds_bb, seats_json, actions_json, showdown_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
 );
 
+export function transaction(write: () => void): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    write();
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function saveHand(r: HandRecord): void {
   insertHand.run(
     r.roomCode,

@@ -407,6 +407,7 @@ export function estimateEquityVsRanges(
     for (let k = 0; k < need; k++) {
       const c = drawFree(used, rng);
       if (c < 0) break;
+      used[c] = 1;
       boardCards[knownBoard.length + k] = c;
     }
 

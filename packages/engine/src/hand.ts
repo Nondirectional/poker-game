@@ -1,6 +1,6 @@
-import type { Card, PlayerMove, PlayerAction, ActionType } from '../../protocol/src/index';
-import { createRng, type Rng } from './rng';
-import { FULL_DECK, cardIndex } from './cards';
+import type { Card, PlayerMove, PlayerAction, LegalMoves } from '../../protocol/src/index';
+import type { Rng } from './rng';
+import { FULL_DECK } from './cards';
 import { evalBest, type HandDetail } from './handrank';
 
 export type Street = 'preflop' | 'flop' | 'turn' | 'river' | 'showdown';
@@ -51,6 +51,7 @@ export interface ShowdownEntry {
   cards: [Card, Card] | null;
   detail: HandDetail | null;
   won: number;
+  refunded: number;
 }
 
 export interface Showdown {
@@ -63,6 +64,30 @@ export interface Showdown {
 export type HandResult =
   | { ok: true }
   | { ok: false; error: string };
+
+export function illegalReason(move: PlayerMove, legal: LegalMoves): string | null {
+  if (!move || typeof move.type !== 'string') return '动作格式错误';
+  switch (move.type) {
+    case 'fold':
+      return legal.canCheck ? '可以免费过牌，请用过牌' : null;
+    case 'check':
+      return legal.canCheck ? null : '当前无法过牌，需跟注';
+    case 'call':
+      return legal.canCall ? null : '无需跟注';
+    case 'bet':
+    case 'raise': {
+      if (!Number.isSafeInteger(move.amount)) return '下注金额无效';
+      if (move.type === 'bet' ? !legal.canBet : !legal.canRaise) return '当前不能加注';
+      if (move.amount < legal.minRaiseTo) return `至少加注到 ${legal.minRaiseTo}`;
+      if (move.amount > legal.maxRaiseTo) return '筹码不足';
+      return null;
+    }
+    case 'allin':
+      return legal.allInAmount > 0 ? null : '当前不能全下';
+    default:
+      return '未知动作';
+  }
+}
 
 const STREETS: Street[] = ['preflop', 'flop', 'turn', 'river'];
 
@@ -91,11 +116,7 @@ export class Hand {
   showdown: Showdown | null = null;
   complete = false;
   actions: PlayerAction[] = [];
-  /** 本街已经行动过且有资格行动的玩家集合（用于判断是否结束） */
-  private actedThisStreet = new Set<number>();
   private deck: Card[] = [];
-  private lastAggressorSeat: number | null = null;
-  private lastFullRaiseSeat: number | null = null;
   private bbSeat: number | null = null;
   private sbSeat: number | null = null;
 
@@ -172,23 +193,25 @@ export class Hand {
   }
 
   /** 合法动作列表（用于 UI 按钮启用/禁用） */
-  legalMoves(seat: number): { canCheck: boolean; canCall: boolean; callAmount: number; canBet: boolean; canRaise: boolean; minRaiseTo: number; maxRaiseTo: number; allInAmount: number } {
+  legalMoves(seat: number): LegalMoves {
     const p = this.playerAt(seat);
     if (!p || this.actionSeat !== seat || this.complete) {
       return { canCheck: false, canCall: false, callAmount: 0, canBet: false, canRaise: false, minRaiseTo: 0, maxRaiseTo: 0, allInAmount: 0 };
     }
     const call = this.toCall(seat);
     const maxTotal = p.streetBet + p.stack;
-    const minTo = Math.min(this.currentBet + this.minRaise, maxTotal);
+    // 短码全下只增加跟注额。累计增量达到一次完整加注时才重新开放。
+    const canIncrease = this.canAct.length > 1 && maxTotal > this.currentBet
+      && (!p.acted || call >= this.minRaise);
     return {
       canCheck: call === 0,
       canCall: call > 0,
       callAmount: Math.min(call, p.stack),
-      canBet: this.currentBet === 0 && p.stack > 0,
-      canRaise: this.currentBet > 0 && maxTotal > this.currentBet,
-      minRaiseTo: minTo,
+      canBet: this.currentBet === 0 && canIncrease,
+      canRaise: this.currentBet > 0 && canIncrease,
+      minRaiseTo: this.minRaiseTo(seat),
       maxRaiseTo: maxTotal,
-      allInAmount: maxTotal,
+      allInAmount: canIncrease || maxTotal <= this.currentBet ? maxTotal : 0,
     };
   }
 
@@ -224,7 +247,7 @@ export class Hand {
 
     // preflop 行动从大盲下家开始
     this.actionSeat = this.nextToActPreflop();
-    this.actedThisStreet.clear();
+    this.runOutIfMatched();
   }
 
   private seatingOrder(): number[] {
@@ -268,98 +291,35 @@ export class Hand {
     const p = this.playerAt(seat)!;
     if (!p.inHand || p.folded) return { ok: false, error: '你已弃牌' };
     const legal = this.legalMoves(seat);
-    const call = this.toCall(seat);
-    const maxTotal = p.streetBet + p.stack;
+    const error = illegalReason(move, legal);
+    if (error) return { ok: false, error };
 
-    let actionType: ActionType;
-    let pay = 0;
-    // 本街下注总额；bet/raise 时会被覆盖为目标值
-    let newStreetBet = p.streetBet;
-
-    switch (move.type) {
-      case 'fold':
-        actionType = 'fold';
-        p.folded = true;
-        break;
-      case 'check':
-        if (!legal.canCheck) return { ok: false, error: '当前无法过牌，需跟注' };
-        actionType = 'check';
-        break;
-      case 'call':
-        if (call === 0) return { ok: false, error: '无需跟注，可过牌' };
-        pay = Math.min(call, p.stack);
-        actionType = pay === p.stack ? 'allin' : 'call';
-        break;
-      case 'bet': {
-        if (this.currentBet !== 0) return { ok: false, error: '当前已有下注，需加注' };
-        const total = Math.round(move.amount);
-        if (total < Math.min(this.minRaise, maxTotal)) return { ok: false, error: `下注至少 ${this.minRaise}` };
-        if (total > maxTotal) return { ok: false, error: '筹码不足' };
-        pay = total - p.streetBet;
-        actionType = total === maxTotal ? 'allin' : 'bet';
-        newStreetBet = total;
-        break;
-      }
-      case 'raise': {
-        if (this.currentBet === 0) return { ok: false, error: '当前无下注，请选择下注' };
-        const total = Math.round(move.amount);
-        if (total <= this.currentBet) return { ok: false, error: '加注额必须高于当前注' };
-        if (total < legal.minRaiseTo && total < maxTotal) return { ok: false, error: `加注至少到 ${legal.minRaiseTo}` };
-        if (total > maxTotal) return { ok: false, error: '筹码不足' };
-        pay = total - p.streetBet;
-        actionType = total === maxTotal ? 'allin' : 'raise';
-        // 完整加注才更新 minRaise；不足额 all-in 不重新开放行动
-        const raiseSize = total - this.currentBet;
-        if (raiseSize >= this.minRaise) {
-          this.minRaise = raiseSize;
-          this.lastFullRaiseSeat = seat;
-          this.lastAggressorSeat = seat;
-        }
-        newStreetBet = total;
-        break;
-      }
-      case 'allin': {
-        if (p.stack <= 0) return { ok: false, error: '没有筹码' };
-        pay = p.stack;
-        newStreetBet = p.streetBet + pay;
-        if (newStreetBet > this.currentBet) {
-          const raiseSize = newStreetBet - this.currentBet;
-          if (this.currentBet === 0) {
-            actionType = 'allin';
-          } else if (raiseSize >= this.minRaise) {
-            this.minRaise = raiseSize;
-            this.lastFullRaiseSeat = seat;
-            this.lastAggressorSeat = seat;
-          }
-          actionType = 'allin';
-        } else {
-          actionType = 'allin';
-        }
-        break;
-      }
-    }
-
-    // 统一：最终本街总额 = 原街注 + 实付（bet/raise 的 newStreetBet 与之相等）
-    newStreetBet = p.streetBet + pay;
+    const pay = move.type === 'allin' ? p.stack
+      : move.type === 'call' ? legal.callAmount
+      : move.type === 'bet' || move.type === 'raise' ? move.amount - p.streetBet
+      : 0;
+    if (move.type === 'fold') p.folded = true;
     p.stack -= pay;
     p.committed += pay;
-    p.streetBet = newStreetBet;
-    if (p.stack === 0) p.allIn = true;
-    if (newStreetBet > this.currentBet) this.currentBet = newStreetBet;
+    p.streetBet += pay;
+    p.allIn = p.stack === 0;
     p.acted = true;
-    this.actedThisStreet.add(seat);
-
+    if (p.streetBet > this.currentBet) {
+      this.minRaise = Math.max(this.minRaise, p.streetBet - this.currentBet);
+      this.currentBet = p.streetBet;
+    }
+    const actionType = p.allIn ? 'allin' : move.type;
     const action: PlayerAction = { playerId: p.id, action: actionType, amount: pay, streetTotal: p.streetBet, street: this.street };
     p.lastAction = action;
     this.actions.push(action);
-    this.events.push({ type: 'action', message: this.describeAction(p, action, call) });
+    this.events.push({ type: 'action', message: this.describeAction(p, action) });
 
     this.collectPot();
     this.advance();
     return { ok: true };
   }
 
-  private describeAction(p: HandPlayer, a: PlayerAction, toCall: number): string {
+  private describeAction(p: HandPlayer, a: PlayerAction): string {
     switch (a.action) {
       case 'fold':
         return `${p.name} 弃牌`;
@@ -445,22 +405,7 @@ export class Hand {
       this.finishUncontested(alive[0]!);
       return;
     }
-    const canAct = this.players.filter((p) => !p.folded && !p.allIn);
-    // 若无人能行动或只剩一人能行动且其已匹配当前注，则直接发完牌摊牌
-    if (canAct.length === 0) {
-      this.runOutBoard();
-      this.showdownNow();
-      return;
-    }
-    if (canAct.length === 1) {
-      const solo = canAct[0]!;
-      const matched = solo.streetBet >= this.currentBet && this.actedThisStreet.has(solo.seat);
-      if (matched) {
-        this.runOutBoard();
-        this.showdownNow();
-        return;
-      }
-    }
+    if (this.runOutIfMatched()) return;
     if (this.streetBettingDone()) {
       this.nextStreet();
     } else {
@@ -468,12 +413,26 @@ export class Hand {
     }
   }
 
+  /** 盲注也可能直接使全桌全下。只剩一人能行动时，只需匹配对手实际投入。 */
+  private runOutIfMatched(): boolean {
+    const remaining = this.canAct;
+    if (remaining.length > 1) return false;
+    const solo = remaining[0];
+    if (solo) {
+      this.currentBet = Math.max(...this.active.map((p) => p.streetBet));
+      if (solo.streetBet < this.currentBet) return false;
+    }
+    this.runOutBoard();
+    this.showdownNow();
+    return true;
+  }
+
   private streetBettingDone(): boolean {
     // 所有未弃牌且未 all-in 的玩家都已行动且投注匹配
     const canAct = this.players.filter((p) => !p.folded && !p.allIn);
     if (canAct.length === 0) return true;
     for (const p of canAct) {
-      if (!this.actedThisStreet.has(p.seat)) return false;
+      if (!p.acted) return false;
       if (p.streetBet < this.currentBet) return false;
     }
     return true;
@@ -483,7 +442,7 @@ export class Hand {
     let s = this.afterSeat(this.actionSeat!);
     for (let i = 0; i < this.players.length; i++) {
       const p = this.playerAt(s)!;
-      if (!p.folded && !p.allIn && (!this.actedThisStreet.has(s) || p.streetBet < this.currentBet)) return s;
+      if (!p.folded && !p.allIn && (!p.acted || p.streetBet < this.currentBet)) return s;
       s = this.afterSeat(s);
     }
     return null;
@@ -496,9 +455,6 @@ export class Hand {
     }
     this.currentBet = 0;
     this.minRaise = this.blinds.bb;
-    this.actedThisStreet.clear();
-    this.lastFullRaiseSeat = null;
-    this.lastAggressorSeat = null;
     const idx = STREETS.indexOf(this.street);
     if (idx === STREETS.length - 1) {
       this.showdownNow();
@@ -535,8 +491,20 @@ export class Hand {
     this.street = 'river';
   }
 
+  /** 唯一最高投入超过第二名的部分未被跟注，不能作为边池计胜。 */
+  private refundUncalled(): { player: HandPlayer; amount: number } | null {
+    const [first, second] = [...this.players].sort((a, b) => b.committed - a.committed);
+    if (!first || !second || first.folded || first.committed === second.committed) return null;
+    const amount = first.committed - second.committed;
+    first.committed -= amount;
+    first.streetBet = Math.max(0, first.streetBet - amount);
+    first.stack += amount;
+    return { player: first, amount };
+  }
+
   private finishUncontested(winner: HandPlayer): void {
-    const total = this.pots.reduce((s, p) => s + p.amount, 0) + this.uncollected();
+    const refund = this.refundUncalled();
+    const total = this.players.reduce((sum, p) => sum + p.committed, 0);
     winner.stack += total;
     this.pots = [];
     this.street = 'showdown';
@@ -546,6 +514,7 @@ export class Hand {
       entries: this.players.map((p) => ({
         playerId: p.id, seat: p.seat, name: p.name, isBot: p.isBot, cards: null, detail: null,
         won: p.id === winner.id ? total : 0,
+        refunded: refund?.player === p ? refund.amount : 0,
       })),
       uncontested: true,
       winnerId: winner.id,
@@ -555,14 +524,8 @@ export class Hand {
     this.events.push({ type: 'hand_end', message: `${winner.name} 赢得底池 ${total}` });
   }
 
-  /** 已投入但尚未计入 pots 的筹码（collectPot 之后的残留，通常为 0） */
-  private uncollected(): number {
-    const potted = this.pots.reduce((s, p) => s + p.amount, 0);
-    const committed = this.players.reduce((s, p) => s + p.committed, 0);
-    return Math.max(0, committed - potted);
-  }
-
   private showdownNow(): void {
+    const refund = this.refundUncalled();
     this.collectPot();
     this.street = 'showdown';
     this.actionSeat = null;
@@ -597,6 +560,7 @@ export class Hand {
         cards: p.folded ? null : p.cards,
         detail: details.get(p.id) ?? null,
         won: won.get(p.id) ?? 0,
+        refunded: refund?.player === p ? refund.amount : 0,
       })),
       uncontested: false,
       winnerId: null,

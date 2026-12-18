@@ -218,6 +218,7 @@ const POSITION_WIDTH: Record<string, number> = { btn: 1.3, late: 1.22, sb: 1.05,
 
 /** 主动下注：有下注可加注时用 raise，否则用 bet（翻前无人加注的局面） */
 function aggr(ctx: DecisionContext, to: number, eq: number): Decision {
+  if (!ctx.canRaise && !ctx.canBet) return mk(ctx.canCheck ? 'check' : 'call', 0, eq);
   return mk(ctx.canRaise ? 'raise' : 'bet', to, eq);
 }
 
@@ -421,14 +422,13 @@ export interface BotPersona {
 
 /** 场上是否存在真正需要思考的选择（只有一个合法动作时不必问模型） */
 function hasChoice(ctx: DecisionContext): boolean {
-  const options = [ctx.toCall === 0 ? 'check' : 'fold', 'call', ctx.canRaise || ctx.canBet ? 'aggr' : ''].filter(Boolean);
-  return new Set(options).size > 1 || ctx.toCall > 0;
+  return ctx.toCall > 0 || ctx.canBet || ctx.canRaise;
 }
 
 /**
  * 机器人决策：范围化胜率 → 规则先验 → LLM 思考（三档难度思考深度不同）→ 规则兜底。
  */
-export async function decide(ctx: DecisionContext, persona: BotPersona): Promise<{ decision: Decision; thinkMs: number }> {
+export async function decide(ctx: DecisionContext, persona: BotPersona, signal?: AbortSignal): Promise<{ decision: Decision; thinkMs: number }> {
   const t0 = Date.now();
   const dp = DIFF[persona.difficulty];
   const equity = equityOf(ctx, dp.iterations);
@@ -436,7 +436,7 @@ export async function decide(ctx: DecisionContext, persona: BotPersona): Promise
 
   let decision: Decision | null = null;
   if (shouldUseLlm(persona.difficulty) && hasChoice(ctx)) {
-    const r = await llmDecision(ctx, persona.style, persona.difficulty, equity, prior);
+    const r = await llmDecision(ctx, persona.style, persona.difficulty, equity, prior, signal);
     if (r) decision = { move: r.move, reasoning: r.reasoning, source: 'llm', equity };
   }
   if (!decision) decision = prior;

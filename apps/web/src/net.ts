@@ -6,6 +6,18 @@ export type Listener = (msg: ServerMsg) => void;
 export interface NetStatus {
   connected: boolean;
   playerId: string | null;
+  replaced: boolean;
+}
+
+type Resume = { playerId: string; code: string; resumeKey: string };
+
+function loadResume(): Resume | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem('poker.resume') ?? 'null');
+    return saved?.playerId && saved.code && saved.resumeKey ? saved : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -17,9 +29,9 @@ export class Net {
   private statusListeners = new Set<(s: NetStatus) => void>();
   private retry = 0;
   private closedByUser = false;
-  playerId: string | null = localStorage.getItem('poker.playerId');
-  roomCode: string | null = localStorage.getItem('poker.roomCode');
-  private lastState: ServerMsg | null = null;
+  private resume = loadResume();
+  private replaced = false;
+  playerId: string | null = null;
 
   constructor(private readonly url: string) {}
 
@@ -37,11 +49,11 @@ export class Net {
     ws.addEventListener('open', () => {
       this.retry = 0;
       this.emitStatus();
-      if (this.playerId && this.roomCode) {
+      if (this.resume) {
         const name = localStorage.getItem('poker.name') ?? '玩家';
         const avatar = localStorage.getItem('poker.avatar') ?? '🃏';
         const token = loadAuth()?.token;
-        this.send({ type: 'reconnect', code: this.roomCode, playerId: this.playerId, name, avatar, token });
+        this.send({ type: 'reconnect', ...this.resume, name, avatar, token });
       }
     });
     ws.addEventListener('message', (ev) => {
@@ -53,17 +65,20 @@ export class Net {
       }
       if (msg.type === 'your_id') {
         this.playerId = msg.playerId;
-        localStorage.setItem('poker.playerId', msg.playerId);
       } else if (msg.type === 'joined') {
-        this.roomCode = msg.code;
-        localStorage.setItem('poker.roomCode', msg.code);
+        this.playerId = msg.playerId;
+        this.resume = { playerId: msg.playerId, code: msg.code, resumeKey: msg.resumeKey };
+        localStorage.setItem('poker.resume', JSON.stringify(this.resume));
+      } else if (msg.type === 'reconnect_failed') {
+        this.forgetRoom();
       }
-      this.lastState = msg;
       for (const l of this.listeners) l(msg);
     });
-    ws.addEventListener('close', () => {
+    ws.addEventListener('close', (event) => {
+      if (this.ws !== ws) return;
+      this.replaced = event.code === 4001;
       this.emitStatus();
-      if (!this.closedByUser) {
+      if (!this.closedByUser && !this.replaced) {
         const delay = Math.min(8000, 500 * 2 ** this.retry++);
         setTimeout(() => this.open(), delay);
       }
@@ -92,7 +107,7 @@ export class Net {
   }
 
   private emitStatus(): void {
-    const s = { connected: this.connected, playerId: this.playerId };
+    const s = { connected: this.connected, playerId: this.playerId, replaced: this.replaced };
     for (const l of this.statusListeners) l(s);
   }
 
@@ -102,8 +117,8 @@ export class Net {
   }
 
   forgetRoom(): void {
-    this.roomCode = null;
-    localStorage.removeItem('poker.roomCode');
+    if (loadResume()?.resumeKey === this.resume?.resumeKey) localStorage.removeItem('poker.resume');
+    this.resume = null;
   }
 }
 

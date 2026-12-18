@@ -1,5 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
-import { config } from '../src/config';
+import { describe, it, expect } from 'vitest';
 
 // 使用临时数据库，避免污染开发库
 process.env.DB_PATH = ':memory:';

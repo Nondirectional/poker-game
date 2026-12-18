@@ -98,6 +98,8 @@ export interface ShowdownResult {
   handName: string;
   best5: Card[];
   won: number;
+  /** 无人跟注的部分原路退回，不计胜场 */
+  refunded: number;
 }
 
 export interface ShowdownInfo {
@@ -107,7 +109,21 @@ export interface ShowdownInfo {
   winnerSeat: number | null;
 }
 
+export interface LegalMoves {
+  canCheck: boolean;
+  canCall: boolean;
+  callAmount: number;
+  canBet: boolean;
+  canRaise: boolean;
+  minRaiseTo: number;
+  maxRaiseTo: number;
+  /** 可全下时的本街总额，不可全下为 0 */
+  allInAmount: number;
+}
+
 export interface GameState {
+  /** 只发给当前行动者 */
+  legal: LegalMoves | null;
   handNumber: number;
   street: Street;
   board: Card[];
@@ -224,6 +240,7 @@ export interface ClientChatMsg {
 
 export interface ReconnectMsg {
   type: 'reconnect';
+  resumeKey: string;
   code: string;
   playerId: string;
   name: string;
@@ -294,6 +311,7 @@ export interface YourIdMsg {
 
 export interface JoinedMsg {
   type: 'joined';
+  resumeKey: string;
   roomId: string;
   code: string;
   playerId: PlayerId;
@@ -332,6 +350,7 @@ export interface ErrorMsg {
 }
 
 export type ServerMsg =
+  | { type: 'reconnect_failed'; message: string }
   | YourIdMsg
   | JoinedMsg
   | RoomStateMsg

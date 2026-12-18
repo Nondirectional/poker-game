@@ -43,23 +43,34 @@ class Semaphore {
   constructor(permits: number) {
     this.permits = permits;
   }
-  async acquire(): Promise<() => void> {
+  async acquire(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
     if (this.permits > 0) {
       this.permits--;
-      return () => this.release();
+      return;
     }
-    await new Promise<void>((res) => this.queue.push(res));
-    this.permits--;
-    return () => this.release();
+    await new Promise<void>((resolve, reject) => {
+      const grant = () => {
+        signal.removeEventListener('abort', cancel);
+        resolve();
+      };
+      const cancel = () => {
+        this.queue.splice(this.queue.indexOf(grant), 1);
+        reject(signal.reason);
+      };
+      this.queue.push(grant);
+      signal.addEventListener('abort', cancel, { once: true });
+    });
   }
-  private release(): void {
-    this.permits++;
+
+  release(): void {
     const next = this.queue.shift();
     if (next) next();
+    else this.permits++;
   }
 }
 
-const llmSem = new Semaphore(config.llm.maxParallel);
+const llmSem = new Semaphore(Math.max(1, Math.floor(config.llm.maxParallel)));
 
 /** 机器人自己的"人设"之外，还告诉模型它看到的对手信息，便于做剥削 */
 function villainLines(ctx: DecisionContext): string[] {
@@ -88,9 +99,10 @@ export function buildPrompt(
   const legal: string[] = [];
   if (ctx.canCheck) legal.push('check');
   if (ctx.toCall > 0) legal.push(`call (需 ${ctx.toCall})`);
-  if (ctx.currentBet === 0 && ctx.stack > 0) legal.push(`bet (本街总额 ${ctx.minRaiseTo}..${ctx.maxRaiseTo})`);
-  if (ctx.currentBet > 0 && ctx.maxRaiseTo > ctx.currentBet) legal.push(`raise to (本街总额 ${ctx.minRaiseTo}..${ctx.maxRaiseTo})`);
-  legal.push('fold');
+  if (ctx.canBet) legal.push(`bet (本街总额 ${ctx.minRaiseTo}..${ctx.maxRaiseTo})`);
+  if (ctx.canRaise) legal.push(`raise to (本街总额 ${ctx.minRaiseTo}..${ctx.maxRaiseTo})`);
+  if (ctx.toCall > 0) legal.push('fold');
+  if (ctx.canBet || ctx.canRaise || ctx.maxRaiseTo <= ctx.currentBet) legal.push('allin');
 
   const thinkHint =
     difficulty === 'hard'
@@ -102,7 +114,7 @@ export function buildPrompt(
   const system = [
     STYLE_PROMPT[style],
     DIFF_PROMPT[difficulty],
-    '你在玩无限注德州扑克（6 人以上桌）。',
+    '你在玩无限注德州扑克。',
     thinkHint,
     '最后只输出一个 JSON 对象，不要输出其他文字：',
     '{"action":"fold|check|call|bet|raise|allin","amount":<number>,"reason":"<不超过30字的中文理由>"}',
@@ -162,7 +174,8 @@ export function parseLlmJson(text: string): { action?: string; amount?: number; 
 
 /** 把 LLM 输出转成合法 PlayerMove；不合法返回 null */
 export function coerceMove(parsed: { action?: string; amount?: number }, ctx: DecisionContext): PlayerMove | null {
-  const a = (parsed.action ?? '').toLowerCase().trim();
+  if (typeof parsed.action !== 'string') return null;
+  const a = parsed.action.toLowerCase().trim();
   const amt = typeof parsed.amount === 'number' && Number.isFinite(parsed.amount) ? Math.round(parsed.amount) : NaN;
   const maxTo = ctx.maxRaiseTo;
   const minTo = ctx.minRaiseTo;
@@ -175,6 +188,7 @@ export function coerceMove(parsed: { action?: string; amount?: number }, ctx: De
       return ctx.toCall > 0 ? { type: 'call' } : { type: 'check' };
     case 'bet':
     case 'raise': {
+      if (!ctx.canBet && !ctx.canRaise) return null;
       if (ctx.currentBet === 0) {
         if (Number.isNaN(amt)) return { type: 'bet', amount: Math.min(minTo, maxTo) };
         if (amt > maxTo) return { type: 'allin' };
@@ -192,7 +206,7 @@ export function coerceMove(parsed: { action?: string; amount?: number }, ctx: De
       return null;
     }
     case 'allin':
-      return ctx.stack > 0 ? { type: 'allin' } : null;
+      return ctx.stack > 0 && (ctx.canBet || ctx.canRaise || maxTo <= ctx.currentBet) ? { type: 'allin' } : null;
     default:
       return null;
   }
@@ -200,7 +214,7 @@ export function coerceMove(parsed: { action?: string; amount?: number }, ctx: De
 
 interface CallOptions {
   maxTokens: number;
-  timeoutMs: number;
+  signal: AbortSignal;
   temperature: number;
   thinking: boolean;
 }
@@ -211,117 +225,90 @@ async function callLlm(
   opts: CallOptions,
   /** 上一轮的推理文本：作为 assistant 消息回灌，避免模型丢失已完成的思考 */
   priorReasoning?: string | null,
-): Promise<{ content: string; reasoning: string | null; finish: string | null; latencyMs: number }> {
-  const release = await llmSem.acquire();
-  const t0 = Date.now();
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
-    const res = await fetch(config.llm.baseUrl.replace(/\/$/, '') + '/chat/completions', {
-      method: 'POST',
-      signal: ctrl.signal,
-      headers: {
-        'content-type': 'application/json',
-        ...(config.llm.apiKey ? { authorization: 'Bearer ' + config.llm.apiKey } : {}),
-      },
-      body: JSON.stringify({
-        model: config.llm.model,
-        temperature: opts.temperature,
-        max_tokens: opts.maxTokens,
-        // vLLM 部署的 qwen3 支持 chat_template_kwargs；其他 OpenAI 兼容服务会忽略未知字段
-        ...(config.llm.baseUrl.includes('10.100.10.21') || config.llm.model.toLowerCase().includes('qwen3')
-          ? { chat_template_kwargs: { enable_thinking: opts.thinking } }
-          : {}),
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-          ...(priorReasoning
-            ? [
-                { role: 'assistant', content: priorReasoning },
-                { role: 'user', content: '现在只输出那个 JSON 对象，不要任何解释、不要重复分析。' },
-              ]
-            : []),
-        ],
-      }),
-    });
-    clearTimeout(timer);
-    const json = (await res.json()) as ChatResponse;
-    if (!res.ok) throw new Error(`LLM HTTP ${res.status}: ${json.error?.message ?? ''}`);
-    const msg = json.choices?.[0]?.message;
-    const content = msg?.content ?? '';
-    const reasoning = msg?.reasoning ?? msg?.reasoning_content ?? null;
-    return { content, reasoning, finish: json.choices?.[0]?.finish_reason ?? null, latencyMs: Date.now() - t0 };
-  } finally {
-    release();
-  }
+): Promise<{ content: string; reasoning: string | null }> {
+  const { signal } = opts;
+  signal.throwIfAborted();
+  const res = await fetch(config.llm.baseUrl.replace(/\/$/, '') + '/chat/completions', {
+    method: 'POST',
+    signal,
+    headers: {
+      'content-type': 'application/json',
+      ...(config.llm.apiKey ? { authorization: 'Bearer ' + config.llm.apiKey } : {}),
+    },
+    body: JSON.stringify({
+      model: config.llm.model,
+      temperature: opts.temperature,
+      max_tokens: Math.min(config.llm.maxTokens, opts.maxTokens),
+      // vLLM 部署的 qwen3 支持 chat_template_kwargs；其他 OpenAI 兼容服务会忽略未知字段
+      ...(config.llm.baseUrl.includes('10.100.10.21') || config.llm.model.toLowerCase().includes('qwen3')
+        ? { chat_template_kwargs: { enable_thinking: opts.thinking } }
+        : {}),
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+        ...(priorReasoning
+          ? [
+              { role: 'assistant', content: priorReasoning },
+              { role: 'user', content: '现在只输出那个 JSON 对象，不要任何解释、不要重复分析。' },
+            ]
+          : []),
+      ],
+    }),
+  });
+  const json = (await res.json()) as ChatResponse;
+  signal.throwIfAborted();
+  if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
+  const msg = json.choices?.[0]?.message;
+  const reasoning = msg?.reasoning ?? msg?.reasoning_content;
+  return {
+    content: typeof msg?.content === 'string' ? msg.content : '',
+    reasoning: typeof reasoning === 'string' ? reasoning : null,
+  };
 }
 
-/**
- * LLM 决策。失败/超时/不合法时返回 null，由调用方回退规则型决策。
- * 三档难度都开启思考，区别在于「思考预算」(max_tokens) 与温度。
- */
+/** 从排队开始计时，首次请求、读取正文和可能的二次请求共用一次决策预算。 */
 export async function llmDecision(
   ctx: DecisionContext,
   style: BotStyle,
   difficulty: BotDifficulty,
   equity: number,
   prior?: Decision,
+  turnSignal?: AbortSignal,
 ): Promise<LlmResult | null> {
   if (!llmEnabled()) return null;
   const prof = config.llm.profile[difficulty];
-  const thinking = config.llm.thinking;
-  const { system, user } = buildPrompt(ctx, style, difficulty, equity, prior);
   const t0 = Date.now();
-
-  let out: Awaited<ReturnType<typeof callLlm>>;
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), Math.min(prof.timeoutMs, config.llm.timeoutMs));
+  const signal = turnSignal ? AbortSignal.any([turnSignal, timeout.signal]) : timeout.signal;
+  let acquired = false;
   try {
-    out = await callLlm(system, user, {
-      maxTokens: prof.maxTokens,
-      timeoutMs: prof.timeoutMs,
-      temperature: prof.temperature,
-      thinking,
+    await llmSem.acquire(signal);
+    acquired = true;
+    const { system, user } = buildPrompt(ctx, style, difficulty, equity, prior);
+    const first = await callLlm(system, user, {
+      maxTokens: prof.maxTokens, temperature: prof.temperature, thinking: config.llm.thinking, signal,
     });
-  } catch (e) {
-    console.warn('[llm] 失败，回退规则:', (e as Error).message);
-    return null;
-  }
-
-  let content = out.content;
-  // 思考把预算耗尽 → content 为空：带着已完成的推理再要一次纯输出（关闭思考，给出很小的预算）
-  if (!content.trim() && out.reasoning) {
-    try {
-      const follow = await callLlm(
-        system,
-        user,
-        { maxTokens: 160, timeoutMs: Math.min(10_000, prof.timeoutMs), temperature: 0.35, thinking: false },
-        out.reasoning,
-      );
+    let content = first.content;
+    if (!content.trim() && first.reasoning) {
+      const follow = await callLlm(system, user, {
+        maxTokens: 160, temperature: 0.35, thinking: false, signal,
+      }, first.reasoning);
       content = follow.content;
-    } catch (e) {
-      console.warn('[llm] 二次调用失败:', (e as Error).message);
     }
-  }
-  if (!content.trim()) {
-    console.warn('[llm] 返回空内容（思考预算耗尽）');
+    const parsed = parseLlmJson(content);
+    if (!parsed) return null;
+    const move = coerceMove(parsed, ctx);
+    if (!move) return null;
+    const reasoning = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 60) : null;
+    return { move, reasoning, latencyMs: Date.now() - t0 };
+  } catch (error) {
+    if (!turnSignal?.aborted) console.warn('[llm] 回退规则:', (error as Error).message);
     return null;
+  } finally {
+    clearTimeout(timer);
+    if (acquired) llmSem.release();
   }
-
-  const parsed = parseLlmJson(content);
-  if (!parsed) {
-    console.warn('[llm] 无法解析 JSON:', content.slice(0, 120));
-    return null;
-  }
-  const move = coerceMove(parsed, ctx);
-  if (!move) {
-    console.warn('[llm] 不合法动作，回退规则:', JSON.stringify(parsed));
-    return null;
-  }
-  const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 60) : null;
-  return {
-    move,
-    reasoning: reason ?? out.reasoning?.slice(-200) ?? null,
-    latencyMs: Date.now() - t0,
-  };
 }
 
 /** 三档难度都使用 LLM 思考（难度体现在思考预算上）；仅当 LLM 未配置时整体不可用 */

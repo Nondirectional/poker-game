@@ -26,6 +26,7 @@ export default function App() {
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
+  const [replaced, setReplaced] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(() => loadAuth());
   const [authError, setAuthError] = useState<string | null>(null);
@@ -37,12 +38,16 @@ export default function App() {
   const quickRef = useRef<{ active: boolean; sent: boolean }>({ active: false, sent: false });
 
   useEffect(() => {
-    net.connect();
-    net.onStatus((s) => {
+    const unsubStatus = net.onStatus((s) => {
+      setReplaced(s.replaced);
       setStatus(s.connected ? 'online' : 'offline');
       const a = loadAuth();
       if (s.connected && a) net.send({ type: 'login', token: a.token });
-      if (!s.connected) setAuthBusy(false);
+      if (!s.connected) {
+        setAuthBusy(false);
+        setConnecting(false);
+        quickRef.current.active = false;
+      }
     });
     // 大厅初始榜单（游客也可见）；之后每手结算由 WS leaderboard 推送增量
     fetch('/api/info')
@@ -96,7 +101,15 @@ export default function App() {
           }
           break;
         }
+        case 'reconnect_failed':
+          setRoom(null);
+          setState(null);
+          setConnecting(false);
+          setError(msg.message);
+          break;
         case 'error':
+          setConnecting(false);
+          quickRef.current.active = false;
           setError(msg.message);
           break;
         case 'auth_ok':
@@ -121,6 +134,8 @@ export default function App() {
           }
           break;
         case 'auth_fail':
+          saveAuth(null);
+          setAuth(null);
           setAuthBusy(false);
           setAuthError(msg.message);
           break;
@@ -130,7 +145,11 @@ export default function App() {
           break;
       }
     });
-    return unsub;
+    net.connect();
+    return () => {
+      unsub();
+      unsubStatus();
+    };
   }, [net]);
 
   useEffect(() => {
@@ -222,6 +241,8 @@ export default function App() {
       .map((p) => p.name) ?? [];
   const meReady = !!me?.ready;
 
+  if (replaced) return <div className="center-msg">已在其他页面恢复牌局。刷新此页可重新接管。</div>;
+
   return (
     <>
       {screen === 'lobby' && (
@@ -280,7 +301,7 @@ export default function App() {
           onSit={(seat) => net.send({ type: 'sit', seat })}
           onAddBot={(seat) => net.send({ type: 'add_bot', seat, style: 'tag', difficulty: 'normal' })}
           onAddBotStyle={(style, difficulty) => net.send({ type: 'add_bot', seat: -1, style, difficulty })}
-          canAddBot={room?.hostId === net.playerId && !state.showdown}
+          canAddBot={room?.hostId === net.playerId}
           rebuyRule={room?.rebuy ?? null}
           auth={auth}
           onLogout={logout}
@@ -289,7 +310,7 @@ export default function App() {
         />
       )}
       {screen === 'table' && !state && room && <div className="center-msg">正在连接牌桌…</div>}
-      {error && screen === 'table' && <div className="toast">{error}</div>}
+      {error && screen !== 'lobby' && <div className="toast">{error}</div>}
       {status === 'offline' && screen === 'table' && <div className="toast warn">连接已断开，正在重连…</div>}
     </>
   );

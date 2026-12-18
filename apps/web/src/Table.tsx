@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Card, GameState, PlayerMove, RebuyRule, Seat } from '@poker/protocol';
 import { BOT_STYLE_LABEL, SEAT_ANGLES, pickFreeSeat, type BotStyle, type BotDifficulty } from '@poker/protocol';
 import { CardRow } from './Cards';
+import { BetControls } from './BetControls';
 import { flyChips, useCountUp, useHandEvents, type HandEvents } from './useHandAnim';
 import { Leaderboard } from './Leaderboard';
 import type { AuthState } from './AuthPanel';
@@ -144,15 +145,8 @@ function RebuyPanel({ me, rule, onRebuy }: { me: Seat; rule: RebuyRule | null; o
 export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meReady, waitingFor, onLeave, onRebuy, onOpenRoom, onSit, onAddBot, onAddBotStyle, canAddBot, rebuyRule, auth, onLogout, leaderboard, leaderboardTotal }: Props) {
   const me = state.seats.find((s) => s.isYou);
   // "+ 机器人"只显示在推荐的空位上（与已占座位角度差最大），避免相邻座位块互相遮挡
-  const botSeat = canAddBot && state.handNumber === 0 ? pickFreeSeat((i) => !!state.seats.find((s) => s.index === i)?.playerId, state.seats.length) : -1;
+  const botSeat = canAddBot ? pickFreeSeat((i) => !!state.seats.find((s) => s.index === i)?.playerId, state.seats.length) : -1;
   const myTurn = !!me?.isTurn;
-  const toCall = me ? Math.max(0, state.currentBet - me.streetBet) : 0;
-  const maxTo = me ? me.streetBet + me.stack : 0;
-  const minTo = state.currentBet === 0 ? Math.max(state.blinds.bb, state.minRaise) : Math.min(maxTo, state.currentBet + state.minRaise);
-  const canRaise = !!me && me.stack > toCall;
-  const [raiseTo, setRaiseTo] = useState(minTo);
-  useEffect(() => setRaiseTo(minTo), [minTo, state.street, state.handNumber]);
-
   const [showRoom, setShowRoom] = useState(false);
   const [showLb, setShowLb] = useState(false);
 
@@ -183,8 +177,6 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
   }, [wrapSize]);
 
   const streetName = { preflop: '翻牌前', flop: '翻牌', turn: '转牌', river: '河牌', showdown: '摊牌' }[state.street];
-
-  const act = (move: PlayerMove) => onAct(move);
 
   // 底池数字滚动
   const potShown = useCountUp(state.pots.total);
@@ -328,7 +320,7 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
               bubble={s.playerId ? bubbles[s.playerId] : undefined}
               bubbleBelow={y < 16}
               onSit={onSit}
-              canSit={!me?.inHand}
+              canSit={!me}
               onAddBot={onAddBot}
               canAddBot={i === botSeat}
               dealing={dealing}
@@ -374,66 +366,13 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
               )}
             </div>
           )}
-          {myTurn && me && (
+          {myTurn && me && state.legal && (
             <>
               <div className="my-cards" key={`turn-${state.handNumber}`}>
                 <div className="label">你的手牌</div>
                 {me.cards && <CardRow cards={me.cards} large dealing={dealing} />}
               </div>
-              <div className="controls">
-                <div className="buttons">
-                  {toCall > 0 && !me.allIn && (
-                  <button className="btn fold" onClick={() => act({ type: 'fold' })} type="button">
-                    弃牌
-                  </button>
-                )}
-                {toCall === 0 && (
-                  <button className="btn check" onClick={() => act({ type: 'check' })} type="button">
-                    过牌
-                  </button>
-                )}
-                {toCall > 0 && (
-                  <button className="btn call" onClick={() => act({ type: 'call' })} type="button">
-                    跟注 {Math.min(toCall, me.stack)}
-                  </button>
-                )}
-                  {canRaise && (
-                    <>
-                      {state.currentBet === 0 ? (
-                        <button className="btn raise" onClick={() => act({ type: 'bet', amount: raiseTo })} type="button">
-                          下注 {raiseTo}
-                        </button>
-                      ) : (
-                        <button className="btn raise" onClick={() => act({ type: 'raise', amount: raiseTo })} type="button">
-                          加注到 {raiseTo}
-                        </button>
-                      )}
-                      <button className="btn allin" onClick={() => act({ type: 'allin' })} type="button">
-                        全下 {maxTo}
-                      </button>
-                    </>
-                  )}
-                </div>
-                {canRaise && (
-                  <div className="slider">
-                    <span>{minTo}</span>
-                    <input type="range" min={minTo} max={maxTo} step={state.blinds.bb} value={Math.min(raiseTo, maxTo)} onChange={(e) => setRaiseTo(Number(e.target.value))} />
-                    <span>{maxTo}</span>
-                    <div className="quick">
-                      <button className="mini" onClick={() => setRaiseTo(Math.min(maxTo, Math.round(state.pots.total * 0.5)))} type="button">
-                        ½ 池
-                      </button>
-                      <button className="mini" onClick={() => setRaiseTo(Math.min(maxTo, state.pots.total))} type="button">
-                        满池
-                      </button>
-                      <button className="mini" onClick={() => setRaiseTo(maxTo)} type="button">
-                        全下
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-              {me.timeLeft !== null && <div className={`timer ${me.timeLeft <= 10 ? 'urgent' : ''}`}>剩余 {me.timeLeft}s</div>}
+              <BetControls key={`${state.handNumber}-${state.street}-${state.currentBet}`} state={state} onAct={onAct} />
             </>
           )}
           {!myTurn && me?.inHand && (
@@ -461,7 +400,7 @@ export function Table({ state, chat, bubbles, log, onAct, onChat, onReady, meRea
         <div className="modal-back" onClick={() => setShowRoom(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>牌局记录</h3>
-            {canAddBot && state.handNumber === 0 && (
+            {canAddBot && (
               <div className="modal-bots">
                 <div className="dim">添加机器人：</div>
                 <div className="quick">
