@@ -10,7 +10,14 @@ export type HandClass = string;
 /** 权重 0..1 的范围表 */
 export type Range = Map<HandClass, number>;
 
+/** 匹配本次跟注后的可争夺池。对手下标对应 ranges 的顺序。 */
+export interface EquityPot {
+  amount: number;
+  opponents: number[];
+}
+
 export interface RangeEquityOptions {
+  pots?: readonly EquityPot[];
   iterations?: number;
   rng?: Rng;
 }
@@ -344,6 +351,10 @@ export function estimateEquityVsRanges(
   const iters = Math.max(1, Math.floor(opts.iterations ?? 600));
   const rng = opts.rng ?? createRng((Date.now() ^ (Math.random() * 0xffffffff)) >>> 0);
   const oppCount = ranges.length;
+  const pots = opts.pots;
+  const total = pots?.reduce((sum, p) => sum + p.amount, 0) ?? 0;
+  // 同一轮共享对手手牌和公共牌，不为每个边池重新抽样。
+  const scores = pots && total > 0 ? new Int32Array(oppCount) : null;
   const tables: (ComboTable | null)[] = new Array(oppCount);
   for (let o = 0; o < oppCount; o++) tables[o] = tableFor(ranges[o]);
 
@@ -417,6 +428,22 @@ export function estimateEquityVsRanges(
     }
 
     const mine = evaluator.eval7(seven);
+    if (scores && pots) {
+      for (let o = 0; o < oppCount; o++) {
+        oppSeven[5] = oppCards[o * 2]!;
+        oppSeven[6] = oppCards[o * 2 + 1]!;
+        scores[o] = evaluator.eval7(oppSeven);
+      }
+      for (const pot of pots) {
+        let winners = 1;
+        for (const index of pot.opponents) {
+          if (scores[index]! > mine) { winners = 0; break; }
+          if (scores[index] === mine) winners++;
+        }
+        if (winners) win += pot.amount / total / winners;
+      }
+      continue;
+    }
     let beaten = false;
     let tie = 0;
 

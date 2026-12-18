@@ -67,13 +67,11 @@ function mkCtx(opts: {
     history: '',
     handLabel: 'AKs',
     bb,
-    streetIndex: opts.street === 'preflop' ? 0 : opts.street === 'flop' ? 1 : opts.street === 'turn' ? 2 : 3,
     preflopRaises: 0,
     preflopLimpers: 0,
     wetness: 0.2,
     boardPaired: false,
     villains,
-    opponentStyles: '',
   };
 }
 
@@ -256,8 +254,39 @@ describe('机器人外部决策', () => {
   });
 
   it('非字符串动作回退到规则决策', async () => {
-    vi.stubGlobal('fetch', async () => Response.json({ choices: [{ message: { content: '{"action":1}' } }] }));
+    const fetch = vi.fn(async () => Response.json({ choices: [{ message: { content: '{"action":1}' } }] }));
+    vi.stubGlobal('fetch', fetch);
+    expect((await decide({ ...ctx, preflopRaises: 2 }, persona)).decision.source).toBe('rule');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('常规开池不发请求，复杂局面采用合法动作，拒绝不合理的超额全下', async () => {
+    const fetch = vi.fn()
+      .mockImplementationOnce(async () => Response.json({ choices: [{ message: { content: '{"action":"call"}' } }] }))
+      .mockImplementationOnce(async () => Response.json({ choices: [{ message: { content: '{"action":"allin"}' } }] }));
+    vi.stubGlobal('fetch', fetch);
     expect((await decide(ctx, persona)).decision.source).toBe('rule');
+    expect(fetch).not.toHaveBeenCalled();
+    const facing = { ...ctx, pot: 400, toCall: 50, currentBet: 100, minRaiseTo: 150, potOdds: 50 / 450, preflopRaises: 2, effectiveStack: 400 };
+    expect((await decide(facing, persona)).decision.source).toBe('llm');
+    expect((await decide(facing, persona)).decision.source).toBe('rule');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('Magpie 的 Qwen4 按配置切换思考模式，补发格式请求时不再思考', async () => {
+    Object.assign(config.llm, { model: 'qwen/qwen4-35b-a3b', baseUrl: 'http://127.0.0.1:3425/v1', thinking: true });
+    const switches: boolean[] = [];
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      switches.push(body.chat_template_kwargs.enable_thinking);
+      const message = switches.length === 1 ? { reasoning_content: 'test' } : { content: '{"action":"call"}' };
+      return Response.json({ choices: [{ message }] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    expect((await llmDecision(ctx, 'tag', 'hard', 0.5))?.move.type).toBe('call');
+    config.llm.thinking = false;
+    expect((await llmDecision(ctx, 'tag', 'normal', 0.5))?.move.type).toBe('call');
+    expect(switches).toEqual([true, false, false]);
   });
 
   it('二次请求和响应正文共用预算，超时后释放并发名额', async () => {

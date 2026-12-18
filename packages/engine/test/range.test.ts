@@ -171,6 +171,17 @@ describe('mergeRanges / scaleRange', () => {
 });
 
 describe('estimateEquityVsRanges', () => {
+  it('按各池合资格对手分配胜率，输主池仍可赢边池', () => {
+    const board = ['2c', '5d', '8h', 'Js', 'Qc'];
+    const pots = [{ amount: 300, opponents: [0, 1] }, { amount: 800, opponents: [1] }];
+    const simulate = (second: string) => estimateEquityVsRanges(
+      ['Kh', 'Kd'], board, [parseRange('AA'), parseRange(second)], { ...opts(42, 20), pots },
+    );
+    expect(simulate('TT')).toBeCloseTo(800 / 1100, 10);
+    expect(simulate('KK')).toBeCloseTo(400 / 1100, 10);
+    expect(simulate('QQ')).toBe(0);
+  });
+
   it('每抽一张公共牌，可用牌池减少一张', () => {
     const sizes: number[] = [];
     const rng = createRng(42);

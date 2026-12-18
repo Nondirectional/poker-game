@@ -1,22 +1,13 @@
 import { pickFreeSeat } from '@poker/protocol';
-import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownInfo, BotStyle, BotDifficulty, RebuyRule, Street, ActionType } from '@poker/protocol';
-import { Hand, createRng, handLabel, illegalReason } from '@poker/engine';
+import type { GameState, PlayerMove, RoomPlayer, RoomState, ServerMsg, ShowdownInfo, BotStyle, BotDifficulty, RebuyRule } from '@poker/protocol';
+import { Hand, createRng, illegalReason } from '@poker/engine';
 import { describeAction, gameView } from './game-view';
 import { config } from './config';
 import { saveHand, transaction, upsertPlayer } from './db';
 import { addBuyin, recordHandResults } from './auth';
-import { decide, textureOf, type DecisionContext, type BotPersona, type OpponentInfo } from './bot';
-import {
-  applyHand,
-  describeStats,
-  inferRange,
-  isAggressive,
-  rangeWidthText,
-  type HandActionRow,
-  type HandResultRow,
-  type ObservedAction,
-  type OpponentStats,
-} from './opponents';
+import { decide, type BotPersona } from './bot';
+import { decisionContext, observeHand } from './bot-context';
+import type { OpponentStats } from './opponents';
 import { shouldUseLlm } from './llm';
 import { UserFacingError } from './errors';
 
@@ -44,7 +35,6 @@ const BOT_NAMES: Record<BotStyle, string[]> = {
   maniac: ['疯子阿豪', '梭哈狂魔', '烈焰Jimmy'],
 };
 const BOT_AVATARS = ['🤖', '🦈', '🦁', '🦊', '🐯', '🐼', '🦉', '🐢', '🎩', '🃏', '😈', '👾'];
-const STYLE_CN: Record<BotStyle, string> = { tag: '紧凶', lag: '松凶', 'calling-station': '跟注站', maniac: '疯子' };
 const DIFF_CN: Record<BotDifficulty, string> = { easy: '易', normal: '中', hard: '难' };
 
 export function randomCode(len = 6): string {
@@ -53,12 +43,6 @@ export function randomCode(len = 6): string {
   let s = '';
   for (let i = 0; i < len; i++) s += alphabet[buf[i]! % alphabet.length];
   return s;
-}
-
-function rotate<T>(arr: T[], k: number): T[] {
-  if (arr.length === 0) return arr;
-  const i = ((k % arr.length) + arr.length) % arr.length;
-  return [...arr.slice(i), ...arr.slice(0, i)];
 }
 
 export function fallbackMove(legal: Legal): PlayerMove {
@@ -85,7 +69,6 @@ export class Room {
   private fullTurnDeadline = 0;
   private botTurn: AbortController | null = null;
   private lastResult: ShowdownInfo | null = null;
-  private handHistory: string[] = [];
   /** 对手画像（按 playerId），跨手累计，用于范围推断与剥削 */
   private readonly opponents = new Map<string, OpponentStats>();
 
@@ -442,7 +425,6 @@ export class Room {
     for (const o of this.occupantList()) if (!o.player.isBot) o.player.ready = false;
     this.handNumber++;
     this.lastResult = null;
-    this.handHistory = [];
     const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
     for (const o of alive) {
       o.handStart = o.player.stack;
@@ -551,7 +533,8 @@ export class Room {
     const cur = h.current;
     if (!cur || h.seatOf(cur.id) !== seat) return;
     const persona: BotPersona = { style: cur.isBot ? this.occupants[seat]?.player.style ?? 'tag' : 'tag', difficulty: this.occupants[seat]?.player.difficulty ?? 'normal' };
-    const { decision, thinkMs } = await decide(this.decisionContext(seat), persona, signal);
+    const ctx = decisionContext(h, seat, this.opponents, i => this.occupants[i]?.player);
+    const { decision, thinkMs } = await decide(ctx, persona, signal);
     if (config.logBots) {
       const mv = decision.move.type === 'bet' || decision.move.type === 'raise' ? `${decision.move.type} ${decision.move.amount}` : decision.move.type;
       console.log(`[bot] ${cur.name}(${persona.style}/${persona.difficulty}) ${decision.source} eq=${(decision.equity * 100).toFixed(0)}% -> ${mv} ${thinkMs}ms`);
@@ -561,124 +544,6 @@ export class Room {
     if (!cur2 || h.seatOf(cur2.id) !== seat) return;
     const legal = h.legalMoves(seat);
     this.applyMove(seat, illegalReason(decision.move, legal) ? fallbackMove(legal) : decision.move);
-  }
-
-  /** 引擎动作记录 → 带"动作时面对的下注额"的序列 */
-  private actionSeq(): Array<{ seat: number; street: Street; action: ActionType; streetTotal: number; facing: number }> {
-    const h = this.hand;
-    if (!h) return [];
-    const streetMax: Record<string, number> = { preflop: this.bb, flop: 0, turn: 0, river: 0, showdown: 0 };
-    const out: Array<{ seat: number; street: Street; action: ActionType; streetTotal: number; facing: number }> = [];
-    for (const a of h.actions) {
-      const facing = streetMax[a.street] ?? 0;
-      out.push({ seat: h.seatOf(a.playerId) ?? -1, street: a.street, action: a.action, streetTotal: a.streetTotal, facing });
-      streetMax[a.street] = Math.max(facing, a.streetTotal);
-    }
-    return out;
-  }
-
-  private decisionContext(seat: number): DecisionContext {
-    const h = this.hand!;
-    const p = h.playerAt(seat)!;
-    const legal = h.legalMoves(seat);
-    const pot = h.potView().total;
-    const toCall = legal.callAmount;
-    const inHand = h.players.filter((x) => x.inHand);
-    const unfolded = inHand.filter((x) => !x.folded);
-    const seq = this.actionSeq();
-    const texture = textureOf(h.board);
-    const me = this.occupants[seat];
-
-    const villains: OpponentInfo[] = unfolded
-      .filter((x) => x.seat !== seat)
-      .map((x) => {
-        const oo = this.occupants[x.seat];
-        const actions: ObservedAction[] = seq.filter((s) => s.seat === x.seat);
-        const stats = this.opponents.get(x.id);
-        const style = oo?.player.style ?? undefined;
-        const range = inferRange({ actions, board: h.board, bb: this.bb, style, stats });
-        return {
-          seat: x.seat,
-          name: x.name,
-          isBot: x.isBot,
-          ...(style ? { style } : {}),
-          ...(oo?.player.difficulty ? { difficulty: oo.player.difficulty } : {}),
-          inHand: x.inHand,
-          folded: x.folded,
-          allIn: x.allIn,
-          stack: x.stack,
-          streetBet: x.streetBet,
-          committed: x.committed,
-          actions,
-          range,
-          statsText: describeStats(stats),
-          rangeText: rangeWidthText(range),
-        } satisfies OpponentInfo;
-      });
-
-    const preflopActs = seq.filter((s) => s.street === 'preflop');
-    const preflopRaises = preflopActs.filter(isAggressive).length;
-    const preflopLimpers = preflopActs.filter((a) => a.action === 'call' && a.facing <= this.bb).length;
-    const streetIdx = { preflop: 0, flop: 1, turn: 2, river: 3, showdown: 3 }[h.street] ?? 0;
-
-    return {
-      hole: [p.cards[0]!, p.cards[1]!],
-      board: [...h.board],
-      street: h.street === 'showdown' ? 'river' : h.street,
-      pot,
-      toCall,
-      currentBet: h.currentBet,
-      minRaiseTo: legal.minRaiseTo,
-      maxRaiseTo: legal.maxRaiseTo,
-      canCheck: legal.canCheck,
-      canBet: legal.canBet,
-      canRaise: legal.canRaise,
-      stack: p.stack,
-      committed: p.committed,
-      opponents: inHand.length - 1,
-      opponentsInHand: unfolded.length - 1,
-      position: this.positionOf(seat),
-      isHeadsUp: inHand.length === 2,
-      history: this.handHistory.join('; '),
-      handLabel: handLabel(p.cards[0]!, p.cards[1]!),
-      opponentStyles: this.opponentStyleText(seat),
-      bb: this.bb,
-      handStartStack: me?.handStart ?? p.stack + p.committed,
-      potOdds: toCall > 0 ? toCall / (pot + toCall) : 0,
-      spr: p.stack / Math.max(1, pot),
-      preflopRaises,
-      preflopLimpers,
-      villains,
-      wetness: texture.wet,
-      boardPaired: texture.paired,
-      streetIndex: streetIdx,
-    };
-  }
-
-  private positionOf(seat: number): string {
-    const h = this.hand!;
-    const seats = h.players.filter((x) => x.inHand).map((x) => x.seat).sort((a, b) => a - b);
-    if (seats.length === 2) return seat === h.dealerSeat ? 'btn' : 'bb';
-    if (seat === h.dealerSeat) return 'btn';
-    if (seat === h.smallBlindSeat) return 'sb';
-    if (seat === h.bigBlindSeat) return 'bb';
-    const order = rotate(seats, seats.indexOf(h.dealerSeat));
-    const idx = order.indexOf(seat);
-    const n = order.length;
-    if (idx <= Math.floor(n / 3)) return 'early';
-    if (idx <= Math.floor((2 * n) / 3)) return 'middle';
-    return 'late';
-  }
-
-  private opponentStyleText(seat: number): string {
-    return this.hand!.players
-      .filter((x) => x.seat !== seat && x.inHand)
-      .map((x) => {
-        const o = this.occupants[x.seat];
-        if (o?.player.isBot) return `${x.name}(${STYLE_CN[o.player.style ?? 'tag']},${DIFF_CN[o.player.difficulty ?? 'normal']})`;
-        return `${x.name}(人类)`;
-      })
-      .join(', ');
   }
 
   act(playerId: string, move: PlayerMove): void {
@@ -698,7 +563,6 @@ export class Room {
     if (!res.ok) throw new UserFacingError(res.error);
     const { action, amount, streetTotal } = p.lastAction!;
     const text = describeAction(action, action === 'call' ? amount : streetTotal);
-    this.handHistory.push(`${p.name}: ${text}`);
     this.broadcast({ type: 'action_log', handNumber: this.handNumber, seat, name: p.name, action, amount, text });
     if (h.isComplete) this.finishHand();
     else this.scheduleNext();
@@ -725,7 +589,6 @@ export class Room {
     this.lastResult = { results, uncontested: h.showdown?.uncontested ?? false, winnerSeat };
     // 已登录真人：累计手数 / 胜场 / 本手盈亏到账号（盈亏 = 结束筹码 - 开始筹码，与补码无关，因为补码只发生在未参与本手时）
     const settled: Array<{ userId: string; won: boolean; net: number }> = [];
-    const netBySeat = new Map<number, number>();
     const seats = h.players.map(hp => {
       const o = this.occupants[hp.seat]!;
       return {
@@ -739,7 +602,6 @@ export class Room {
       if (!o) continue;
       o.player.stack = hp.stack;
       const net = o.handStart !== null ? hp.stack - o.handStart : 0;
-      netBySeat.set(hp.seat, net);
       if (o.handUserId && o.handStart !== null) {
         settled.push({ userId: o.handUserId, won: results.some((r) => r.seat === hp.seat && r.won > 0), net });
       }
@@ -766,28 +628,7 @@ export class Room {
     }
     // 更新对手画像：跨手累计的入池率、加注率、翻后激进度、遇注弃牌率等
     try {
-      const seq = this.actionSeq();
-      const rows: HandActionRow[] = seq
-        .map((a) => ({
-          playerId: this.occupants[a.seat]?.player.id ?? '',
-          street: a.street,
-          action: a.action,
-          streetTotal: a.streetTotal,
-          facing: a.facing,
-          bb: this.bb,
-        }))
-        .filter((r) => r.playerId !== '');
-      const resultRows: HandResultRow[] = h.players.map((hp) => {
-        const foldedPreflop = seq.some((a) => a.seat === hp.seat && a.street === 'preflop' && a.action === 'fold');
-        return {
-          playerId: hp.id,
-          sawFlop: h.board.length > 0 && !foldedPreflop,
-          wentToShowdown: !!h.showdown && !h.showdown.uncontested && !hp.folded,
-          won: results.find((r) => r.seat === hp.seat)?.won ?? 0,
-          net: netBySeat.get(hp.seat) ?? 0,
-        };
-      });
-      applyHand(this.opponents, rows, resultRows);
+      observeHand(h, this.opponents);
     } catch (e) {
       console.warn('[room] 更新对手画像失败:', (e as Error).message);
     }

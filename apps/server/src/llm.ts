@@ -1,5 +1,6 @@
 import type { BotStyle, BotDifficulty, PlayerMove } from '@poker/protocol';
 import { config, llmEnabled } from './config';
+import { analyzeHand } from './hand-features';
 import type { DecisionContext, Decision } from './bot';
 
 const STYLE_PROMPT: Record<BotStyle, string> = {
@@ -82,7 +83,7 @@ function villainLines(ctx: DecisionContext): string[] {
     const acts = v.actions
       .map((a) => `${STREET_NOTE[a.street] ?? a.street}${ACTION_LABEL[a.action] ?? a.action}${a.action === 'bet' || a.action === 'raise' ? a.streetTotal : ''}`)
       .join('→');
-    return `- ${v.name}（${tags.join('/')}）：筹码 ${v.stack}${v.streetBet > 0 ? `，本街已下 ${v.streetBet}` : ''}；范围 ${v.rangeText}；${v.statsText}；本手动作 ${acts || '无'}`;
+    return `- #${v.seat} ${v.name}（${tags.join('/')}）：筹码 ${v.stack}${v.streetBet > 0 ? `，本街已下 ${v.streetBet}` : ''}；范围 ${v.rangeText}；${v.statsText}；本手动作 ${acts || '无'}`;
   });
 }
 
@@ -119,7 +120,7 @@ export function buildPrompt(
     '最后只输出一个 JSON 对象，不要输出其他文字：',
     '{"action":"fold|check|call|bet|raise|allin","amount":<number>,"reason":"<不超过30字的中文理由>"}',
     '规则：amount 仅在 bet/raise 时填写，表示"本街下注总额"，必须在合法范围内；面对下注且未匹配时不能 check；无需跟注时不要 fold。',
-    '尺度建议：价值下注用底池的 55%~80%；诈唬用 50%~75%；牌面很湿或对手爱跟注时可更大；不要总是用同一个尺度。',
+    '价值下注和诈唬都可用约 1/3、1/2 或 4/5 池。跟注后计算加注量。考虑有效筹码、位置、阻断牌和上一街主动权。',
     '不要输出任何给对手看的说话内容，只输出动作与理由。',
   ].join('\n');
 
@@ -128,10 +129,11 @@ export function buildPrompt(
     `我的手牌: ${ctx.hole[0]} ${ctx.hole[1]}`,
     `公共牌: ${ctx.board.length ? ctx.board.join(' ') : '（翻牌前）'}；牌面湿润度 ${(ctx.wetness * 100).toFixed(0)}%（越高越湿，听牌越多）${ctx.boardPaired ? '，公共牌有对子' : ''}`,
     `街: ${STREET_NOTE[ctx.street] ?? ctx.street}；位置: ${POSITION_NOTE[ctx.position] ?? ctx.position}；${ctx.isHeadsUp ? '单挑' : `${ctx.villains.filter((v) => v.inHand && !v.folded).length} 个对手`}`,
-    `底池: ${ctx.pot}；需跟注: ${ctx.toCall}${ctx.toCall > 0 ? `（底池赔率 ${(potOdds * 100).toFixed(0)}%）` : ''}；当前注: ${ctx.currentBet}；我的筹码: ${ctx.stack}；本手已投入: ${ctx.committed}；SPR ${ctx.spr.toFixed(1)}`,
+    ctx.board.length >= 3 ? `牌力和听牌: ${analyzeHand(ctx.hole, ctx.board).description}。上一街主动权${ctx.initiative ? '在我' : '不在我'}` : '',
+    `可争夺底池: ${ctx.pot}（不含本次跟注），有效剩余筹码 ${ctx.effectiveStack ?? ctx.stack}；需跟注: ${ctx.toCall}${ctx.toCall > 0 ? `（底池赔率 ${(potOdds * 100).toFixed(0)}%）` : ''}；当前注: ${ctx.currentBet}；我的筹码: ${ctx.stack}；本手已投入: ${ctx.committed}；SPR ${ctx.spr.toFixed(1)}`,
     `翻前情况: ${ctx.preflopRaises === 0 ? '无人加注' : `${ctx.preflopRaises} 次加注`}${ctx.preflopLimpers > 0 ? `，${ctx.preflopLimpers} 人溜入` : ''}`,
     `对手信息（范围由他们的历史动作与风格推断）:\n${villainLines(ctx).join('\n')}`,
-    `参考胜率（对上述范围做蒙特卡洛，仅供参考）: ${(equity * 100).toFixed(0)}%`,
+    `参考胜率（按可争夺的主池及边池金额加权）: ${(equity * 100).toFixed(0)}%`,
     `本手行动记录: ${ctx.history || '（无）'}`,
     prior ? `机械策略的初步建议（可采纳也可反对）: ${describeMove(prior.move)}` : '',
     `合法动作: ${legal.join(' | ')}`,
@@ -239,8 +241,8 @@ async function callLlm(
       model: config.llm.model,
       temperature: opts.temperature,
       max_tokens: Math.min(config.llm.maxTokens, opts.maxTokens),
-      // vLLM 部署的 qwen3 支持 chat_template_kwargs；其他 OpenAI 兼容服务会忽略未知字段
-      ...(config.llm.baseUrl.includes('10.100.10.21') || config.llm.model.toLowerCase().includes('qwen3')
+      // Magpie 的 qwen/qwen4-35b-a3b 也支持此开关，格式补发时需显式关闭思考。
+      ...(config.llm.baseUrl.includes('10.100.10.21') || /qwen[34]/i.test(config.llm.model)
         ? { chat_template_kwargs: { enable_thinking: opts.thinking } }
         : {}),
       messages: [

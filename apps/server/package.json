@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "tsx src/index.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bench:bots": "node --import tsx scripts/bench-bots.ts"
   },
   "dependencies": {
     "@poker/engine": "workspace:*",

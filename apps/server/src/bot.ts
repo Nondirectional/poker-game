@@ -1,7 +1,8 @@
 import type { BotStyle, BotDifficulty, PlayerMove } from '@poker/protocol';
-import { estimateEquity, estimateEquityVsRanges, handClassOf, type Range } from '@poker/engine';
+import { estimateEquity, estimateEquityVsRanges, cardRank, handClassOf, type Range, type EquityPot, type Rng } from '@poker/engine';
 import { shouldUseLlm, llmDecision } from './llm';
-import { PREFLOP_RANGES, STYLE_OPEN_RANGE, inRange, type ObservedAction } from './opponents';
+import { analyzeHand } from './hand-features';
+import { PREFLOP_RANGES, STYLE_OPEN_RANGE, type ObservedAction } from './opponents';
 
 /** 一个还有牌的对手 */
 export interface OpponentInfo {
@@ -20,10 +21,15 @@ export interface OpponentInfo {
   actions: ObservedAction[];
   /** 推断出的当前范围 */
   range: Range;
-  /** 历史统计描述（人类玩家） */
+  /** 对手历史统计摘要 */
   statsText: string;
   /** 范围宽度描述 */
   rangeText: string;
+  foldRate?: number;
+  aggression?: number;
+  stealRate?: number;
+  missedBarrelRate?: number;
+  riverBetRate?: number;
 }
 
 /** 决策上下文（由 Room 从 Hand 中提取） */
@@ -31,7 +37,15 @@ export interface DecisionContext {
   hole: [string, string];
   board: string[];
   street: 'preflop' | 'flop' | 'turn' | 'river';
+  /** 当前可争夺的筹码，不含本次跟注 */
   pot: number;
+  pots?: EquityPot[];
+  effectiveStack?: number;
+  initiative?: boolean;
+  nuts?: 'board' | 'hero' | null;
+  checkedTo?: boolean;
+  aggressorSeat?: number;
+  previousAggressorSeat?: number;
   toCall: number;
   currentBet: number;
   minRaiseTo: number;
@@ -45,15 +59,12 @@ export interface DecisionContext {
   opponentsInHand: number;
   position: string;
   isHeadsUp: boolean;
-  /** 本手动作历史文本，例如 "A: raise 60; B: call; C: fold" */
+  /** 按街和座位记录的公开动作 */
   history: string;
   handLabel: string;
-  /** 对手风格标签文本 */
-  opponentStyles: string;
   /** 大盲注 */
   bb: number;
 
-  // ---- 增强信息（机器人变强所需）----
   /** 本手开始时我的筹码 */
   handStartStack: number;
   /** 底池赔率 = toCall / (pot + toCall) */
@@ -64,14 +75,12 @@ export interface DecisionContext {
   preflopRaises: number;
   /** 翻前溜入的人数 */
   preflopLimpers: number;
-  /** 未弃牌、还有筹码的对手（推断范围在这里） */
+  /** 仍参与争池的对手，包含已全下者。 */
   villains: OpponentInfo[];
   /** 牌桌牌面湿润度 0（干燥）~1（极湿） */
   wetness: number;
   /** 公共牌是否有对子 */
   boardPaired: boolean;
-  /** 本手累计轮到我行动的次数（第几条街的第几次） */
-  streetIndex: number;
 }
 
 export interface Decision {
@@ -86,12 +95,12 @@ export interface Decision {
 // ---------------------------------------------------------------------------
 
 export interface StyleProfile {
-  /** 开池范围宽度系数（>1 更松） */
-  width: number;
   /** 基础诈唬频率 */
   bluffFreq: number;
   /** 连续开火倾向 */
   barrel: number;
+  /** 用边缘牌小额跟注、再看一张牌的倾向。 */
+  lightCall: number;
   /** 跟注粘性（0 紧 - 1 跟注站） */
   stickiness: number;
   /** 加注/再加注倾向 */
@@ -105,10 +114,10 @@ export interface StyleProfile {
 }
 
 export const STYLE: Record<BotStyle, StyleProfile> = {
-  tag: { width: 1.0, bluffFreq: 0.16, barrel: 0.55, stickiness: 0.3, aggression: 1.0, trapFreq: 0.12, sizeBias: 1.0, thinValue: 0.5 },
-  lag: { width: 1.28, bluffFreq: 0.3, barrel: 0.7, stickiness: 0.42, aggression: 1.25, trapFreq: 0.08, sizeBias: 1.12, thinValue: 0.62 },
-  'calling-station': { width: 1.4, bluffFreq: 0.05, barrel: 0.2, stickiness: 0.88, aggression: 0.55, trapFreq: 0.05, sizeBias: 0.85, thinValue: 0.35 },
-  maniac: { width: 1.75, bluffFreq: 0.45, barrel: 0.85, stickiness: 0.5, aggression: 1.6, trapFreq: 0.04, sizeBias: 1.35, thinValue: 0.75 },
+  tag: { bluffFreq: 0.16, barrel: 0.55, lightCall: 0.21, stickiness: 0.3, aggression: 1.0, trapFreq: 0.12, sizeBias: 1.0, thinValue: 0.5 },
+  lag: { bluffFreq: 0.3, barrel: 0.7, lightCall: 0.46, stickiness: 0.42, aggression: 1.25, trapFreq: 0.08, sizeBias: 1.12, thinValue: 0.62 },
+  'calling-station': { bluffFreq: 0.05, barrel: 0.2, lightCall: 0.68, stickiness: 0.88, aggression: 0.55, trapFreq: 0.05, sizeBias: 0.85, thinValue: 0.35 },
+  maniac: { bluffFreq: 0.45, barrel: 0.85, lightCall: 0.5, stickiness: 0.5, aggression: 1.6, trapFreq: 0.04, sizeBias: 1.35, thinValue: 0.75 },
 };
 
 /** 难度：规则层的噪声/抽样量，以及 LLM 的思考预算 */
@@ -120,18 +129,19 @@ export interface DifficultyProfile {
   mistake: number;
   /** 对下注尺度的判断力（越低越粗糙） */
   sizeSkill: number;
+  /** 读取对手倾向和利用位置的程度 */
+  adapt: number;
+  positionSkill: number;
 }
 
 export const DIFF: Record<BotDifficulty, DifficultyProfile> = {
-  easy: { noise: 0.13, iterations: 400, bluffMul: 0.55, mistake: 0.12, sizeSkill: 0.45 },
-  normal: { noise: 0.06, iterations: 900, bluffMul: 1.0, mistake: 0.03, sizeSkill: 0.8 },
-  hard: { noise: 0.025, iterations: 1800, bluffMul: 1.15, mistake: 0, sizeSkill: 1.0 },
+  easy: { noise: 0.13, iterations: 400, bluffMul: 0.55, mistake: 0.12, sizeSkill: 0.45, adapt: 0, positionSkill: 0.4 },
+  normal: { noise: 0.06, iterations: 900, bluffMul: 1.0, mistake: 0.03, sizeSkill: 0.8, adapt: 0.5, positionSkill: 0.85 },
+  hard: { noise: 0.025, iterations: 1800, bluffMul: 1.15, mistake: 0, sizeSkill: 1.0, adapt: 1, positionSkill: 1 },
 };
 
 const sigmoid = (x: number): number => 1 / (1 + Math.exp(-x));
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
-const rand = (): number => Math.random();
-const randBetween = (a: number, b: number): number => a + Math.random() * (b - a);
 
 // ---------------------------------------------------------------------------
 // 牌面与胜率
@@ -162,248 +172,224 @@ export function textureOf(board: readonly string[]): { wet: number; paired: bool
 }
 
 /** 用对手的推断范围算胜率（没有对手信息时退回随机手牌） */
-export function equityOf(ctx: DecisionContext, iterations: number): number {
+export function equityOf(ctx: DecisionContext, iterations: number, rng?: Rng): number {
   const live = ctx.villains.filter((v) => v.inHand && !v.folded);
-  if (live.length === 0) return estimateEquity(ctx.hole, ctx.board, 1, { iterations });
+  if (live.length === 0) return estimateEquity(ctx.hole, ctx.board, 1, { iterations, rng });
   const ranges: Array<Range | null> = live.map((v) => (v.range.size > 0 ? v.range : null));
-  return estimateEquityVsRanges(ctx.hole, ctx.board, ranges, { iterations });
+  return estimateEquityVsRanges(ctx.hole, ctx.board, ranges, { iterations, rng, pots: ctx.pots && ctx.pots.length > 1 ? ctx.pots : undefined });
 }
 
 // ---------------------------------------------------------------------------
 // 动作构造
 // ---------------------------------------------------------------------------
 
-function mk(kind: 'fold' | 'check' | 'call' | 'bet' | 'raise', amount: number, eq: number): Decision {
-  let move: PlayerMove;
-  if (kind === 'fold') move = { type: 'fold' };
-  else if (kind === 'check') move = { type: 'check' };
-  else if (kind === 'call') move = { type: 'call' };
-  else if (kind === 'bet') move = { type: 'bet', amount };
-  else move = { type: 'raise', amount };
-  return { move, source: 'rule', equity: eq, reasoning: null };
+type Random = () => number;
+
+function passive(ctx: DecisionContext, continuePlaying: boolean): PlayerMove {
+  if (ctx.canCheck) return { type: 'check' };
+  return continuePlaying ? { type: 'call' } : { type: 'fold' };
 }
 
-/** 下注/加注目标额（本街总额），非法或超出软上限时收敛 */
-function targetTo(ctx: DecisionContext, want: number, veryStrong: boolean): number {
-  const minTo = ctx.minRaiseTo;
-  const maxTo = ctx.maxRaiseTo;
-  const softCap = veryStrong ? maxTo : Math.max(Math.round(ctx.stack * 0.45), Math.round(ctx.pot * 1.4), minTo);
-  let to = Math.round(want);
-  if (to > softCap) to = softCap;
-  if (to < minTo) {
-    if (minTo > softCap) return -1;
-    to = minTo;
-  }
-  return Math.max(minTo, Math.min(maxTo, to));
+/** 有效上限按本街计算。只在对手短于最小加注时允许多报到最小合法额。 */
+export function effectiveRaiseLimit(ctx: DecisionContext): number {
+  const alreadyBet = ctx.maxRaiseTo - ctx.stack;
+  return Math.min(ctx.maxRaiseTo, Math.max(ctx.minRaiseTo, alreadyBet + (ctx.effectiveStack ?? ctx.stack)));
 }
 
-/** 下注尺度（相对底池）：强度越高、牌面越湿，下注越大 */
-function sizeFraction(ctx: DecisionContext, style: StyleProfile, diff: DifficultyProfile, eq: number, rng: () => number): number {
-  const strength = clamp01((eq - 0.45) / 0.45);
-  const base = 0.42 + strength * 0.45;
-  const wetBoost = 1 + ctx.wetness * 0.25;
-  const jitter = 1 + (rng() - 0.5) * 0.3 * (1.15 - diff.sizeSkill);
-  return base * wetnessClamp(wetBoost) * style.sizeBias * jitter;
+function aggressive(ctx: DecisionContext, want: number, bluff = false): PlayerMove {
+  if (!ctx.canBet && !ctx.canRaise) return passive(ctx, !bluff);
+  const target = Math.min(effectiveRaiseLimit(ctx), Math.max(ctx.minRaiseTo, Math.round(want)));
+  if (bluff) {
+    // 即使最小加注很大也不将小额试探升级成全下。
+    const paid = target - (ctx.maxRaiseTo - ctx.stack);
+    const risk = Math.min(ctx.stack * 0.45, ctx.toCall + (ctx.pot + ctx.toCall) * 0.9);
+    if (paid > Math.ceil(risk)) return passive(ctx, false);
+  }
+  return { type: ctx.canRaise ? 'raise' : 'bet', amount: target };
 }
 
-function wetnessClamp(x: number): number {
-  return x < 0.8 ? 0.8 : x > 1.5 ? 1.5 : x;
+// 每行从左到右为优质牌、强牌、常规前位牌、后位牌、宽范围、防守边缘牌、其余牌。
+// 入池与入池后主动加注分开控制，避免把松被动玩家变成最常加注的人。
+const OPEN: Record<BotStyle, { play: number[]; raise: number[] }> = {
+  tag:               { play: [1, 1, 0.97, 0.82, 0.14, 0.02, 0], raise: [0.97, 0.95, 0.92, 0.89, 0.66, 0.4, 0] },
+  lag:               { play: [1, 1, 1, 0.98, 0.82, 0.27, 0.025], raise: [0.98, 0.97, 0.95, 0.92, 0.9, 0.81, 0.7] },
+  'calling-station': { play: [1, 1, 1, 1, 0.95, 0.67, 0.12], raise: [0.75, 0.52, 0.31, 0.1, 0.04, 0.02, 0] },
+  maniac:            { play: [1, 1, 1, 1, 0.99, 0.88, 0.34], raise: [0.99, 0.97, 0.96, 0.96, 0.95, 0.91, 0.82] },
+};
+const BANDS = [
+  PREFLOP_RANGES.premium, PREFLOP_RANGES.threeBet, PREFLOP_RANGES.openEarly,
+  PREFLOP_RANGES.openLate, STYLE_OPEN_RANGE['calling-station'], STYLE_OPEN_RANGE.maniac,
+];
+
+/** 边缘牌小额跟入。只给本来会弃的牌一次跟注机会，不提高加注频率。 */
+function seeCheapFlop(ctx: DecisionContext, sp: StyleProfile, band: number, random: Random): boolean {
+  if (ctx.canCheck || ctx.preflopRaises >= 2 || ctx.currentBet > 4 * ctx.bb || ctx.villains.some(v => v.allIn)) return false;
+  const cost = ctx.toCall / Math.max(1, ctx.effectiveStack ?? ctx.stack);
+  if (cost >= 0.1) return false;
+
+  const [a, b] = ctx.hole;
+  const high = Math.max(cardRank(a), cardRank(b));
+  const low = Math.min(cardRank(a), cardRank(b));
+  const playable = band <= 3 || a[1] === b[1] || high - low <= 2;
+  const quality = playable ? 1 : high >= 11 ? 0.7 : 0.3;
+  const discount = ctx.position === 'bb' || ctx.position === 'sb' || ctx.preflopLimpers > 0;
+  const price = clamp01((0.1 - cost) / 0.06) * Math.min(1, 2 * ctx.bb / ctx.toCall);
+  return random() < sp.lightCall * quality * price * (discount ? 1.2 : 1);
 }
 
-// ---------------------------------------------------------------------------
-// 翻前
-// ---------------------------------------------------------------------------
+function preflop(ctx: DecisionContext, style: BotStyle, dp: DifficultyProfile, eq: number, random: Random): PlayerMove {
+  const sp = STYLE[style];
+  const cls = handClassOf(...ctx.hole);
+  const index = BANDS.findIndex(b => b.has(cls));
+  const band = index < 0 ? BANDS.length : index;
+  const blind = ctx.position === 'sb' || ctx.position === 'bb';
+  const late = ctx.position === 'btn' || ctx.position === 'late';
+  const depth = (ctx.effectiveStack ?? ctx.stack) / ctx.bb;
+  if (ctx.currentBet <= ctx.bb && !ctx.preflopRaises) {
+    const chart = OPEN[style];
+    const position = ctx.isHeadsUp ? 1.3 : ctx.position === 'btn' ? 1 : ctx.position === 'late' ? 0.84
+      : ctx.position === 'early' ? 0.24 : ctx.position === 'middle' ? 0.5 : 0.72;
+    const adjustment = 1 + (position - 1) * dp.positionSkill;
+    const play = chart.play[band]! * (band < 3 ? 1 : adjustment);
+    const error = band >= 3 ? dp.mistake * 0.35 : 0;
+    if (random() >= clamp01(play + error)) return passive(ctx, seeCheapFlop(ctx, sp, band, random));
+    const overlimp = ctx.preflopLimpers > 0 && band >= 3;
+    const raise = chart.raise[band]! * (overlimp ? 0.65 : 1);
+    if (random() >= raise || (!ctx.canRaise && !ctx.canBet)) return passive(ctx, true);
+    if (depth <= 10 && band <= 2 && style !== 'calling-station') return aggressive(ctx, ctx.maxRaiseTo);
+    const size = (late ? 2.2 : blind ? 3 : 2.5) + random() * 0.5 + ctx.preflopLimpers;
+    return aggressive(ctx, size * ctx.bb, band >= 5);
+  }
 
-const POSITION_WIDTH: Record<string, number> = { btn: 1.3, late: 1.22, sb: 1.05, bb: 1.0, middle: 1.0, early: 0.85 };
-
-/** 主动下注：有下注可加注时用 raise，否则用 bet（翻前无人加注的局面） */
-function aggr(ctx: DecisionContext, to: number, eq: number): Decision {
-  if (!ctx.canRaise && !ctx.canBet) return mk(ctx.canCheck ? 'check' : 'call', 0, eq);
-  return mk(ctx.canRaise ? 'raise' : 'bet', to, eq);
+  const opener = ctx.villains.find(v => v.seat === ctx.aggressorSeat);
+  const steal = blind && ctx.preflopRaises === 1 ? ((opener?.stealRate ?? 0.4) - 0.4) * dp.adapt : 0;
+  const threeBet = ctx.preflopRaises >= 2;
+  const pressure = ctx.toCall / Math.max(1, ctx.effectiveStack ?? ctx.stack);
+  const premium = cls === 'AA' || cls === 'KK';
+  const canReraise = ctx.canRaise && (premium || (band <= (threeBet ? 0 : 1) && eq > ctx.potOdds));
+  if (canReraise && random() < (premium ? 0.92 : 0.64 * sp.aggression)) {
+    return aggressive(ctx, depth <= 16 ? ctx.maxRaiseTo : ctx.currentBet * (blind ? 3.5 : 2.8));
+  }
+  // 诈唬再加注优先选带 A 阻断牌的同花牌，面对重注不做随机再加注。
+  if (!threeBet && ctx.canRaise && pressure < 0.16 && cls.startsWith('A') && cls.endsWith('s')
+      && random() < sp.bluffFreq * dp.bluffMul * (0.32 + steal)) {
+    return aggressive(ctx, ctx.currentBet * (blind ? 3.5 : 2.8), true);
+  }
+  const defense = ctx.position === 'bb' ? PREFLOP_RANGES.bbDefend
+    : ctx.position === 'sb' ? PREFLOP_RANGES.sbDefend : PREFLOP_RANGES.callOpen;
+  const inRange = (threeBet ? PREFLOP_RANGES.callThreeBet : defense).has(cls);
+  const margin = 0.085 - 0.1 * sp.stickiness - 0.13 * steal + (threeBet ? 0.025 : 0)
+    + (inRange ? -0.035 : 0.055) + (pressure > 0.25 ? 0.04 : 0);
+  const speculative = !threeBet && pressure < 0.08 &&
+    ((inRange && band <= 3) || (style === 'calling-station' && band <= 4));
+  const lowOffsuit = band >= 5 && cls.endsWith('o');
+  const caution = lowOffsuit && style === 'tag' ? 0.09 : 0;
+  const play = premium || eq > ctx.potOdds + margin + caution || (speculative && random() < 0.45 + sp.stickiness * 0.5);
+  return passive(ctx, play || seeCheapFlop(ctx, sp, band, random));
 }
 
-function preflopDecision(ctx: DecisionContext, sp: StyleProfile, dp: DifficultyProfile, eq: number): Decision {
-  const cls = handClassOf(ctx.hole[0], ctx.hole[1]);
-  const bb = ctx.bb;
-  const openRange = STYLE_OPEN_RANGE[styleKeyOf(sp)] ?? PREFLOP_RANGES.openLate;
-  const openW = inRange(openRange, cls) > 0 ? 1 : 0;
-  const width = (POSITION_WIDTH[ctx.position] ?? 1) * sp.width;
-  const inOpen = openW > 0 || (width > 1.05 && rand() < (width - 1.05) * 0.9);
-  const facingRaise = ctx.currentBet > bb;
-  const raised = ctx.preflopRaises;
-  const potOdds = ctx.toCall > 0 ? ctx.toCall / (ctx.pot + ctx.toCall) : 0;
-
-  // 3bet / 4bet 范围
-  const threeBetW = inRange(PREFLOP_RANGES.threeBet, cls);
-  const callThreeBetW = inRange(PREFLOP_RANGES.callThreeBet, cls);
-
-  if (!facingRaise) {
-    // 无人加注：开池或过牌
-    if (ctx.canCheck && ctx.position === 'bb') {
-      // 大盲选项：强牌加注，其余过牌
-      if (inOpen && rand() < 0.75) {
-        const to = targetTo(ctx, bb * randBetween(3, 4) + ctx.preflopLimpers * bb, false);
-        if (to > 0) return aggr(ctx, to, eq);
-      }
-      if (sp.width > 1.2 && rand() < 0.18) {
-        const to = targetTo(ctx, bb * 4, false);
-        if (to > 0) return aggr(ctx, to, eq);
-      }
-      return mk('check', 0, eq);
-    }
-    if (inOpen) {
-      const mult = ctx.position === 'btn' || ctx.position === 'late' ? randBetween(2.2, 2.8) : randBetween(2.5, 3.2);
-      const want = bb * mult + ctx.preflopLimpers * bb * 1.2;
-      const to = targetTo(ctx, want, false);
-      if (to > 0 && rand() < 0.94 - dp.mistake) return aggr(ctx, to, eq);
-      if (ctx.canCheck) return mk('check', 0, eq);
-      if (ctx.toCall <= bb) return mk('call', 0, eq);
-    }
-    // 不在开池范围：跟注站/疯子偶尔溜入
-    if (ctx.toCall > 0 && ctx.toCall <= bb) {
-      const limpChance = sp.stickiness * 0.35 * (dp.mistake > 0 ? 1.4 : 1);
-      if (rand() < limpChance) return mk('call', 0, eq);
-    }
-    if (ctx.canCheck) return mk('check', 0, eq);
-    return mk('fold', 0, eq);
-  }
-
-  // 面对加注
-  const facingThreeBet = raised >= 2;
-  if (facingThreeBet) {
-    if (threeBetW > 0 && rand() < 0.55 * sp.aggression) {
-      const to = targetTo(ctx, ctx.currentBet * 2.4, true);
-      if (to > 0) return aggr(ctx, to, eq);
-    }
-    if ((callThreeBetW > 0 || eq > 0.45) && eq > potOdds + 0.05) return mk('call', 0, eq);
-    if (rand() < sp.stickiness * 0.25 && ctx.toCall < ctx.stack * 0.18) return mk('call', 0, eq);
-    return mk('fold', 0, eq);
-  }
-
-  // 面对单个开池：3bet / 跟注 / 弃牌
-  const bluffThreeBet = sp.bluffFreq * dp.bluffMul * (sp.aggression > 1.2 ? 0.5 : 0.3);
-  if ((threeBetW > 0 || rand() < bluffThreeBet * 0.25) && ctx.canRaise) {
-    if (rand() < 0.72 * (0.7 + sp.aggression * 0.3)) {
-      const to = targetTo(ctx, ctx.currentBet * randBetween(2.7, 3.3) + ctx.pot * 0.15, threeBetW > 0);
-      if (to > 0) return aggr(ctx, to, eq);
-    }
-  }
-  const callW = inRange(PREFLOP_RANGES.callOpen, cls) > 0 || inRange(PREFLOP_RANGES.bbDefend, cls) > 0 || inRange(PREFLOP_RANGES.sbDefend, cls) > 0;
-  const need = potOdds + 0.04 - sp.stickiness * 0.03 - (dp.mistake > 0 ? 0.03 : 0);
-  if (callW || eq > need + 0.06) {
-    if (ctx.toCall === 0) return mk('check', 0, eq);
-    // 跟注额过大时（>25% 筹码）要求更强的牌
-    const commitment = ctx.toCall / Math.max(1, ctx.stack);
-    if (commitment > 0.25 && eq < need + 0.12) return mk('fold', 0, eq);
-    return mk('call', 0, eq);
-  }
-  if (ctx.toCall === 0) return mk('check', 0, eq);
-  if (rand() < sp.stickiness * 0.3 && ctx.toCall <= bb * 2) return mk('call', 0, eq);
-  return mk('fold', 0, eq);
+/** 价值下注与诈唬共用同一组尺度。牌面、行动历史和对手倾向改变混合比例。 */
+function betSize(ctx: DecisionContext, sp: StyleProfile, dp: DifficultyProfile, largeBias: number, random: Random) {
+  const large = clamp01(0.22 + 0.27 * ctx.wetness + largeBias);
+  const pick = random();
+  const fraction = pick < large ? 0.82 : pick < large + 0.31 ? 0.56 : 0.34;
+  const jitter = 1 + (random() - 0.5) * (0.35 - dp.sizeSkill * 0.22);
+  return ctx.currentBet + (ctx.pot + ctx.toCall) * Math.min(0.9, fraction * sp.sizeBias * jitter);
 }
 
-/** 用风格反查 key（trap/normal 逻辑里需要） */
-function styleKeyOf(sp: StyleProfile): BotStyle {
-  for (const [k, v] of Object.entries(STYLE)) if (v === sp) return k as BotStyle;
-  return 'tag';
+function postflop(ctx: DecisionContext, sp: StyleProfile, dp: DifficultyProfile, eq: number, random: Random): PlayerMove {
+  const hand = analyzeHand(ctx.hole, ctx.board);
+  const active = ctx.villains.filter(v => !v.folded && !v.allIn);
+  const meanFold = active.length ? active.reduce((sum, v) => sum + (v.foldRate ?? 0.4), 0) / active.length : 0.4;
+  const foldBias = (meanFold - 0.4) * dp.adapt;
+  const bettor = ctx.villains.find(v => v.seat === ctx.aggressorSeat);
+  const prior = ctx.villains.find(v => v.seat === ctx.previousAggressorSeat);
+  const multiway = Math.max(0, ctx.opponentsInHand - 1);
+  const river = ctx.street === 'river';
+  const draw = Math.min(1, hand.discountedOuts / 9);
+  const blocker = hand.nutFlushBlocker && hand.category < 5 ? dp.adapt : 0;
+  const continuation = ctx.initiative ? sp.barrel * dp.positionSkill : 0;
+  const position = ctx.checkedTo || ctx.position === 'btn';
+  const giveUp = ctx.street === 'turn' && ctx.checkedTo && prior?.actions.some(a => a.street === 'turn' && a.action === 'check')
+    ? ((prior.missedBarrelRate ?? 0.5) - 0.5) * dp.adapt : 0;
+  // 仍有人全下时，诈唬无法拿走主池。多人底池也显著减少纯空气施压。
+  const canBluff = active.length === ctx.villains.length && active.length > 0;
+  const bluffBase = canBluff ? sp.bluffFreq * dp.bluffMul * (1 + 1.5 * foldBias) / (1 + multiway * 0.8) : 0;
+  const thin = hand.weakKicker || (hand.category === 1 && !hand.topPair && !hand.overpair);
+  const strong = eq >= 0.8;
+
+  if (ctx.canCheck) {
+    if (!ctx.canBet) return { type: 'check' };
+    const valueThreshold = 0.57 - sp.thinValue * 0.055 + 0.05 * foldBias + (thin ? 0.045 : 0);
+    const value = eq < 0.36 ? 0 : sigmoid((eq - valueThreshold) * 14)
+      * (strong ? Math.min(0.97, sp.aggression + 0.22) : Math.min(0.9, sp.aggression * 0.8));
+    const trap = !river && strong && !multiway && random() < sp.trapFreq * (1 - ctx.wetness);
+    if (trap) return { type: 'check' };
+    const semi = draw * (0.65 + dp.adapt * 0.4) + (hand.backdoorFlush ? 0.12 : 0);
+    const pressure = river ? 0.36 + 0.9 * blocker + continuation * 0.28
+      : 0.26 + semi + continuation * (1 - 0.45 * ctx.wetness) + (position ? 0.15 : 0) + giveUp;
+    const bluff = eq < 0.5 ? bluffBase * Math.max(0, pressure) : 0;
+    const roll = random();
+    if (roll >= clamp01(value + bluff)) return { type: 'check' };
+    const asBluff = roll >= value || eq < 0.4;
+    const largeBias = asBluff ? 0.1 + blocker * 0.12 : (strong ? 0.18 : -0.11) - foldBias * 0.4;
+    const want = strong && ctx.spr < 1.1 ? ctx.maxRaiseTo : betSize(ctx, sp, dp, largeBias, random);
+    return aggressive(ctx, want, asBluff);
+  }
+
+  const highAggression = ((river ? bettor?.riverBetRate : bettor?.aggression) ?? 0.4) - 0.4;
+  const trap = strong && !river && random() < sp.trapFreq * (1 - ctx.wetness);
+  const raiseProb = sigmoid((eq - 0.74) * 13) * sp.aggression * 0.8;
+  if (!trap && ctx.canRaise && eq > 0.61 && random() < raiseProb) {
+    return aggressive(ctx, ctx.spr < 1.25 ? ctx.maxRaiseTo : betSize(ctx, sp, dp, 0.1, random));
+  }
+  if (ctx.canRaise && eq < 0.5 && random() < bluffBase * (0.04 + draw * 0.38 + blocker * 0.12)) {
+    return aggressive(ctx, betSize(ctx, sp, dp, 0.12, random), true);
+  }
+
+  // 抽样已含未来成牌概率。只为命中后还有筹码可赢的听牌计少量隐含赔率。
+  const behind = Math.max(0, (ctx.effectiveStack ?? ctx.stack) - ctx.toCall);
+  const implied = draw * Math.min(1, behind / Math.max(1, ctx.pot + ctx.toCall)) * dp.adapt * 0.055;
+  const bluffCatch = highAggression * dp.adapt * (river ? 0.14 : 0.07);
+  const margin = 0.055 - sp.stickiness * 0.1 - implied - bluffCatch + (thin && !position ? 0.025 : 0);
+  const float = ctx.street === 'flop' && position ? ((bettor?.missedBarrelRate ?? 0.5) - 0.5) * dp.adapt * 0.1 : 0;
+  if (strong || eq >= ctx.potOdds + margin - float) return passive(ctx, true);
+
+  // 翻牌面对约 1/3 池以内的首次小注，有对子或补牌时偶尔多看一张。
+  // 配对公共牌本身不算命中，也不在转牌、河牌延续这次宽松跟注。
+  const smallFlopBet = ctx.street === 'flop' && ctx.potOdds <= 0.21
+    && ctx.toCall === ctx.currentBet && ctx.toCall < 0.1 * (ctx.effectiveStack ?? ctx.stack)
+    && active.length === ctx.villains.length
+    && !active.some(v => v.actions.some(a => a.street === 'flop' && a.action === 'raise'));
+  if (smallFlopBet) {
+    const pair = ctx.hole[0][0] === ctx.hole[1][0] || ctx.hole.some(c => ctx.board.some(b => b[0] === c[0]));
+    const potential = pair || hand.outs > 0 ? 1 : hand.backdoorFlush ? 0.45 : 0;
+    const chance = sp.lightCall * potential * clamp01(eq / Math.max(ctx.potOdds, 0.01));
+    if (random() < chance) return { type: 'call' };
+  }
+  return { type: 'fold' };
 }
 
-// ---------------------------------------------------------------------------
-// 翻后
-// ---------------------------------------------------------------------------
-
-function postflopDecision(ctx: DecisionContext, style: BotStyle, sp: StyleProfile, dp: DifficultyProfile, eq: number): Decision {
-  const potOdds = ctx.toCall > 0 ? ctx.toCall / (ctx.pot + ctx.toCall) : 0;
-  const veryStrong = eq > 0.82;
-  const strong = eq > 0.66;
-  const decent = eq > 0.5;
-  const hasDraw = ctx.street !== 'river' && ctx.wetness > 0.45;
-  const spr = ctx.spr;
-
-  // 短筹码：直接按胜率决定是否全下
-  if (spr < 1.1 && ctx.toCall > 0) {
-    if (eq > potOdds + 0.04) {
-      if (ctx.canRaise && eq > 0.55) {
-        const to = targetTo(ctx, ctx.maxRaiseTo, true);
-        if (to > 0) return aggr(ctx, to, eq);
-      }
-      return mk('call', 0, eq);
-    }
-    if (hasDraw && eq > potOdds - 0.05) return mk('call', 0, eq);
-    return mk('fold', 0, eq);
-  }
-
-  if (ctx.toCall === 0) {
-    // 无下注：价值下注 / 持续下注 / 诈唬 / 过牌
-    const valueFreq = sigmoid((eq - (0.56 - sp.thinValue * 0.06)) * 11) * 0.88;
-    const semiBluff = hasDraw && eq < 0.5 ? sp.bluffFreq * dp.bluffMul * 0.85 : 0;
-    const bluff = sp.bluffFreq * dp.bluffMul * clamp01(1 - eq) * (0.6 + ctx.wetness * 0.5) * (ctx.street === 'river' ? 0.45 : 1);
-    const barrelBonus = ctx.streetIndex > 0 ? (sp.barrel - 0.5) * 0.3 : 0;
-    let betProb = clamp01(valueFreq + semiBluff + bluff + barrelBonus);
-
-    // 慢打：超强牌偶尔过牌设陷阱（干燥面更常见）
-    if (eq > 0.88 && rand() < sp.trapFreq * (1 - ctx.wetness * 0.6)) return mk('check', 0, eq);
-
-    if (rand() < betProb) {
-      // 区分"价值下注"和"诈唬下注"：诈唬的尺度不能失控（否则等于送筹码）
-      const valueShare = clamp01(valueFreq / Math.max(1e-6, betProb));
-      const valueish = rand() < valueShare;
-      const frac = sizeFraction(ctx, sp, dp, eq, rand);
-      const want = ctx.currentBet + ctx.pot * (valueish ? frac : Math.min(frac, 0.62) * 0.85);
-      let to = targetTo(ctx, want, valueish && veryStrong);
-      if (to > 0 && !(valueish && veryStrong)) {
-        // 诈唬上限：不超过 0.9 池，且最多投入剩余筹码的 45%
-        const cap = Math.round(Math.min(ctx.currentBet + ctx.pot * 0.9, ctx.committed + ctx.stack * 0.45));
-        if (to > cap) to = cap >= ctx.minRaiseTo ? cap : -1;
-      }
-      if (to > 0) return mk('bet', to, eq);
-    }
-    return mk('check', 0, eq);
-  }
-
-  // 面对下注：弃 / 跟 / 加
-  const implied = hasDraw ? Math.max(0, (1 - potOdds) * 0.1) : 0;
-  const need = potOdds + 0.02 - sp.stickiness * 0.04 - implied;
-  const raiseFreq = clamp01(sigmoid((eq - 0.74) * 9) * 0.85 * sp.aggression);
-
-  if (veryStrong) {
-    if (ctx.canRaise && rand() < raiseFreq) {
-      const frac = sizeFraction(ctx, sp, dp, eq, rand) * 1.15;
-      const to = targetTo(ctx, ctx.currentBet + ctx.pot * frac + ctx.toCall, true);
-      if (to > 0) return aggr(ctx, to, eq);
-    }
-    // 慢打陷阱：强牌偶尔只跟
-    if (rand() < sp.trapFreq * 0.6) return mk('call', 0, eq);
-    return mk('call', 0, eq);
-  }
-
-  if (strong && ctx.canRaise && rand() < raiseFreq * 0.7) {
-    const to = targetTo(ctx, ctx.currentBet + (ctx.pot + ctx.toCall) * 0.6, false);
-    if (to > 0) return aggr(ctx, to, eq);
-  }
-
-  // 诈唬加注（对手弃牌率高时更常见）
-  const bluffRaise = sp.bluffFreq * dp.bluffMul * (hasDraw ? 0.9 : 0.35) * clamp01(1 - eq);
-  if (ctx.canRaise && rand() < bluffRaise * 0.5) {
-    const to = targetTo(ctx, ctx.currentBet * 2.4, false);
-    if (to > 0) return aggr(ctx, to, eq);
-  }
-
-  if (decent && eq > need) return mk('call', 0, eq);
-  if (eq > need + 0.05) return mk('call', 0, eq);
-  if (rand() < sp.stickiness * 0.5 && ctx.toCall <= ctx.pot * 0.3) return mk('call', 0, eq);
-  // 简单档偶尔会莫名跟注
-  if (rand() < dp.mistake * 0.8) return mk('call', 0, eq);
-  return mk('fold', 0, eq);
-}
-
-/** 纯规则决策（给定胜率） */
-export function ruleFromEquity(ctx: DecisionContext, style: BotStyle, difficulty: BotDifficulty, equity: number): Decision {
+export function ruleFromEquity(
+  ctx: DecisionContext, style: BotStyle, difficulty: BotDifficulty, equity: number, random: Random = Math.random,
+): Decision {
   const sp = STYLE[style];
   const dp = DIFF[difficulty];
-  const noisy = clamp01(equity + (rand() - 0.5) * 2 * dp.noise);
-  if (ctx.street === 'preflop') return preflopDecision(ctx, sp, dp, noisy);
-  return postflopDecision(ctx, style, sp, dp, noisy);
+  const noisy = clamp01(equity + (random() - 0.5) * 2 * dp.noise);
+  let move: PlayerMove;
+  if (ctx.nuts === 'board') {
+    move = passive(ctx, true);
+  } else if (ctx.toCall > 0 && (ctx.stack <= ctx.toCall || ctx.villains.every(v => v.allIn))) {
+    // 没有后续下注时，只比较可争夺池的期望份额。避免把额外覆盖筹码当成奖励。
+    const margin = (0.45 - sp.stickiness) * 0.06;
+    move = passive(ctx, noisy >= ctx.potOdds + margin);
+  } else {
+    move = ctx.street === 'preflop'
+      ? preflop(ctx, style, dp, noisy, random)
+      : postflop(ctx, sp, dp, noisy, random);
+  }
+  if (ctx.nuts === 'hero' && move.type === 'fold') move = { type: 'call' };
+  return { move, source: 'rule', equity, reasoning: null };
 }
 
 /** 规则决策：自己先算胜率 */
@@ -420,9 +406,25 @@ export interface BotPersona {
   difficulty: BotDifficulty;
 }
 
-/** 场上是否存在真正需要思考的选择（只有一个合法动作时不必问模型） */
-function hasChoice(ctx: DecisionContext): boolean {
-  return ctx.toCall > 0 || ctx.canBet || ctx.canRaise;
+/** 常规动作由本地策略直接执行。模型只参与需要权衡的局面。 */
+export function needsModel(ctx: DecisionContext, equity: number): boolean {
+  if (ctx.nuts === 'board') return false;
+  const closeCall = ctx.toCall > 0 && Math.abs(equity - ctx.potOdds) < 0.09;
+  if (!ctx.canRaise && !ctx.canBet) return closeCall;
+  if (ctx.street === 'preflop') return ctx.preflopRaises >= 2 || (ctx.currentBet > ctx.bb && closeCall);
+  if (ctx.toCall > 0) return closeCall || ctx.toCall >= ctx.pot * 0.33 || ctx.opponentsInHand >= 2;
+  return ctx.street === 'river' || !!ctx.initiative || ctx.opponentsInHand >= 2 || equity > 0.85;
+}
+
+function reasonableModelMove(ctx: DecisionContext, move: PlayerMove, eq: number): boolean {
+  if (move.type === 'fold') return !ctx.nuts && eq < 0.92;
+  const callOnly = move.type === 'call' || (move.type === 'allin' && ctx.maxRaiseTo <= ctx.currentBet);
+  if (callOnly) return eq + 0.09 >= ctx.potOdds;
+  if (move.type === 'check') return true;
+  const amount = move.type === 'allin' ? ctx.maxRaiseTo : move.amount;
+  if (amount > effectiveRaiseLimit(ctx)) return false;
+  const extra = amount - (ctx.maxRaiseTo - ctx.stack);
+  return eq >= 0.5 || (extra <= 0.45 * ctx.stack && amount <= ctx.currentBet + 0.9 * (ctx.pot + ctx.toCall));
 }
 
 /**
@@ -435,9 +437,9 @@ export async function decide(ctx: DecisionContext, persona: BotPersona, signal?:
   const prior = ruleFromEquity(ctx, persona.style, persona.difficulty, equity);
 
   let decision: Decision | null = null;
-  if (shouldUseLlm(persona.difficulty) && hasChoice(ctx)) {
+  if (shouldUseLlm(persona.difficulty) && needsModel(ctx, equity)) {
     const r = await llmDecision(ctx, persona.style, persona.difficulty, equity, prior, signal);
-    if (r) decision = { move: r.move, reasoning: r.reasoning, source: 'llm', equity };
+    if (r && reasonableModelMove(ctx, r.move, equity)) decision = { move: r.move, reasoning: r.reasoning, source: 'llm', equity };
   }
   if (!decision) decision = prior;
   return { decision, thinkMs: Date.now() - t0 };

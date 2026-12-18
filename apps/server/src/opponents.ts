@@ -9,14 +9,14 @@
  */
 import {
   createEvaluator,
-  cardSuit,
-  cardRank,
+  cardIndex,
+  rangeWidth,
   parseRange,
   mergeRanges,
-  preflopStrength,
   type HandClass,
   type Range,
 } from '@poker/engine';
+import { drawsOf } from './hand-features';
 import type { ActionType, BotStyle, Street } from '@poker/protocol';
 
 // ---------------------------------------------------------------------------
@@ -42,6 +42,12 @@ export interface OpponentStats {
   foldsToBet: number;
   /** 面对下注/加注的总次数 */
   facedBet: number;
+  stealChances: number;
+  steals: number;
+  turnChances: number;
+  missedBarrels: number;
+  riverChances: number;
+  riverBets: number;
   /** 摊牌次数 */
   showdown: number;
   /** 摊牌获胜次数 */
@@ -61,6 +67,9 @@ export function emptyStats(): OpponentStats {
     callsPost: 0,
     foldsToBet: 0,
     facedBet: 0,
+    stealChances: 0, steals: 0,
+    turnChances: 0, missedBarrels: 0,
+    riverChances: 0, riverBets: 0,
     showdown: 0,
     showdownWins: 0,
     net: 0,
@@ -68,6 +77,7 @@ export function emptyStats(): OpponentStats {
 }
 
 export interface HandActionRow {
+  position?: string;
   playerId: string;
   street: Street;
   action: ActionType;
@@ -99,12 +109,18 @@ export function applyHand(
   results: readonly HandResultRow[],
 ): void {
   const entered = new Set<string>();
+  let flopAggressor: string | null = null;
   const raised = new Set<string>();
   const reraised = new Set<string>();
   for (const a of actions) {
     const aggressive = isAggressive(a);
     const called = a.action === 'call' || (a.action === 'allin' && !aggressive);
     if (a.street === 'preflop') {
+      if (!entered.size && (a.position === 'btn' || a.position === 'late' || a.position === 'sb')) {
+        const s = ensure(table, a.playerId);
+        s.stealChances++;
+        if (aggressive) s.steals++;
+      }
       if (aggressive || called) entered.add(a.playerId);
       if (aggressive) {
         raised.add(a.playerId);
@@ -112,6 +128,15 @@ export function applyHand(
       }
     } else if (a.street !== 'showdown') {
       const s = ensure(table, a.playerId);
+      if (a.street === 'flop' && aggressive) flopAggressor = a.playerId;
+      if (a.street === 'turn' && a.playerId === flopAggressor && a.facing === 0) {
+        s.turnChances++;
+        if (a.action === 'check') s.missedBarrels++;
+      }
+      if (a.street === 'river' && a.facing === 0) {
+        s.riverChances++;
+        if (aggressive) s.riverBets++;
+      }
       if (aggressive) s.betsPost++;
       if (called) s.callsPost++;
       if (a.facing > 0 && (aggressive || called || a.action === 'fold')) {
@@ -176,7 +201,7 @@ export function describeStats(s: OpponentStats | undefined): string {
 // 翻前基准范围
 // ---------------------------------------------------------------------------
 
-/** 机器人自身风格对应的翻前开池范围（也用于推断同风格对手） */
+/** 各风格常见入池范围，供推断和起手牌分档使用。 */
 export const STYLE_OPEN_RANGE: Record<BotStyle, Range> = {
   tag: parseRange('22+,A9s+,KTs+,QTs+,JTs,T9s,98s,87s,AJo+,KQo'),
   lag: parseRange('22+,A2s+,K6s+,Q7s+,J8s+,T7s+,96s+,86s+,75s+,65s,54s,A5o+,K9o+,Q9o+,J9o+,T8o+,98o'),
@@ -202,44 +227,12 @@ export const PREFLOP_RANGES = {
   bbDefend: parseRange('22+,A2s+,K5s+,Q7s+,J7s+,T7s+,96s+,85s+,75s+,64s+,54s,A2o+,K8o+,Q9o+,J9o+,T9o,98o,87o'),
   /** 按钮/小盲对小盲开池的防守 */
   sbDefend: parseRange('22+,A2s+,K8s+,Q8s+,J8s+,T8s+,97s+,86s+,76s,65s,A4o+,K9o+,Q9o+,J9o+,T9o'),
+  premium: parseRange('QQ+,AKs,AKo'),
+  shove: parseRange('TT+,AQs+,AKo'),
+  shortShove: parseRange('55+,A8s+,ATo+,KTs+,KQo,QJs'),
   /** 任何两张 */
   any: parseRange('any'),
 };
-
-/** 某手牌类别在范围中的权重（0 = 不在范围内） */
-export function inRange(range: Range, cls: HandClass): number {
-  return range.get(cls) ?? 0;
-}
-
-/** 按"范围宽度"排序用的翻前强度（0..1） */
-export function preflopClassStrength(cls: HandClass): number {
-  const r1 = rankCharValue(cls[0] ?? '2');
-  const r2 = rankCharValue(cls[1] ?? '2');
-  const suited = cls[2] === 's';
-  const c1 = `${RANK_CHARS_MOD[r1]}s`;
-  const c2 = `${RANK_CHARS_MOD[r2]}${suited ? 's' : 'h'}`;
-  return preflopStrength(c1, c2) / 60;
-}
-
-const RANK_CHARS_MOD = '23456789TJQKA';
-function rankCharValue(ch: string): number {
-  const i = RANK_CHARS_MOD.indexOf(ch.toUpperCase());
-  return i < 0 ? 0 : i;
-}
-
-/** 只保留范围中翻前强度最高的 keep 比例（1 = 全留） */
-export function keepStrongestPreflop(range: Range, keep: number): Range {
-  if (keep >= 1) return range;
-  const classes = [...range.keys()].map((c) => ({ c, s: preflopClassStrength(c) }));
-  classes.sort((a, b) => b.s - a.s);
-  const out: Range = new Map();
-  const n = Math.max(1, Math.round(classes.length * keep));
-  for (let i = 0; i < n; i++) {
-    const e = classes[i];
-    if (e) out.set(e.c, range.get(e.c) ?? 1);
-  }
-  return out;
-}
 
 // ---------------------------------------------------------------------------
 // 翻后：按牌面与激进度收窄
@@ -250,52 +243,13 @@ const evaluator = createEvaluator();
 /** 成牌强度 0..1（粗略分档，够用即可） */
 function madeStrength(hole: [string, string], board: string[]): number {
   if (board.length < 3) return 0.3;
-  const idx = [...hole, ...board].map(cardIndex2);
+  const idx = [...hole, ...board].map(cardIndex);
   const v = evaluator.eval7(idx);
   const cat = v >> 20;
   const base = [0.16, 0.34, 0.55, 0.72, 0.8, 0.86, 0.92, 0.98, 1][cat] ?? 0.4;
   // 同一档内按 kicker 微调
   const kick = ((v >> 16) & 0xf) / 15;
   return Math.min(1, base + kick * 0.03);
-}
-
-function cardIndex2(card: string): number {
-  const rank = RANK_CHARS_MOD.indexOf((card[0] ?? '2').toUpperCase());
-  const suit = 'shdc'.indexOf((card[1] ?? 's').toLowerCase());
-  return rank * 4 + (suit < 0 ? 0 : suit);
-}
-
-/** 听牌强度 0..1（同花听牌 / 两头顺 / 卡顺） */
-function drawStrength(hole: [string, string], board: string[]): number {
-  if (board.length < 3 || board.length >= 5) return 0;
-  const all = [...hole, ...board];
-  const suitCount = new Map<string, number>();
-  for (const c of all) {
-    const s = cardSuit(c);
-    const n = (suitCount.get(s) ?? 0) + 1;
-    suitCount.set(s, n);
-  }
-  let best = 0;
-  for (const [suit, n] of suitCount) {
-    if (n === 4 && all.some((c) => cardSuit(c) === suit && (c === hole[0] || c === hole[1]))) best = Math.max(best, 0.75);
-  }
-  const ranks = [...new Set(all.map((c) => cardRank(c)))].sort((a, b) => a - b);
-  const has = (r: number): boolean => ranks.includes(r);
-  if (!has(14) && ranks.length >= 4) ranks.push(14);
-  // 找 4 张连续（两头顺）或间隔一张（卡顺）
-  let oesd = false;
-  let gut = false;
-  for (let start = 2; start <= 11; start++) {
-    const run = [start, start + 1, start + 2, start + 3];
-    const inRun = run.filter((r) => has(r)).length;
-    if (inRun === 4) {
-      if (start > 2 && start + 3 < 14) oesd = true;
-      else gut = true;
-    }
-  }
-  if (oesd) best = Math.max(best, 0.6);
-  else if (gut) best = Math.max(best, 0.3);
-  return best;
 }
 
 /** 该手牌类别在给定牌面上的代表组合（用于评分） */
@@ -337,19 +291,27 @@ function repsOf(cls: HandClass, board: string[]): Array<[string, string]> {
  * 翻后收窄：按"成牌强度 + 听牌"给出类别的可信度权重。
  * aggressive=true 表示该对手在这个牌面上主动下注/加注过。
  */
-export function narrowPostflop(range: Range, board: string[], aggressive: boolean, keep = aggressive ? 0.55 : 0.85): Range {
+export function narrowPostflop(
+  range: Range, board: string[], aggressive: boolean, keep = aggressive ? 0.55 : 0.85,
+  scores = new Map<HandClass, number>(),
+): Range {
   if (board.length < 3) return range;
   const scored: Array<{ c: HandClass; w: number; score: number }> = [];
   for (const [cls, weight] of range) {
-    const reps = repsOf(cls, board);
-    if (reps.length === 0) continue;
-    let best = 0;
-    for (const r of reps) {
-      const made = madeStrength(r, board);
-      const draw = drawStrength(r, board);
-      best = Math.max(best, made + draw * 0.55);
+    let score = scores.get(cls);
+    if (score === undefined) {
+      const reps = repsOf(cls, board);
+      let sum = 0;
+      for (const r of reps) {
+        const made = madeStrength(r, board);
+        const draw = board.length < 5 && made < 0.72 ? drawsOf(r, board).discountedOuts : 0;
+        sum += Math.min(1, made + Math.min(0.35, draw * 0.036));
+      }
+      // 对同一种起手牌的可用花色求均值。负值表示所有组合都被公共牌阻断。
+      score = reps.length ? sum / reps.length : -1;
+      scores.set(cls, score);
     }
-    scored.push({ c: cls, w: weight, score: Math.min(1.05, best) });
+    if (score >= 0) scored.push({ c: cls, w: weight, score });
   }
   if (scored.length === 0) return range;
   scored.sort((a, b) => b.score - a.score);
@@ -375,6 +337,7 @@ export interface ObservedAction {
   action: ActionType;
   streetTotal: number;
   facing: number;
+  potBefore?: number;
 }
 
 export interface InferInput {
@@ -383,79 +346,107 @@ export interface InferInput {
   bb: number;
   style?: BotStyle;
   stats?: OpponentStats;
+  position?: string;
+  effectiveStart?: number;
 }
 
-/** 把风格/统计转化为范围宽度系数（>1 更宽，<1 更紧） */
-function widthFactor(style: BotStyle | undefined, stats: OpponentStats | undefined): number {
-  let f = 1;
-  if (style === 'lag') f *= 1.35;
-  else if (style === 'maniac') f *= 1.9;
-  else if (style === 'calling-station') f *= 1.5;
-  if (stats && stats.hands >= 8) {
-    const v = vpipOf(stats);
-    // 入池率 30% 视为标准，往两端各按比例缩放
-    f *= Math.max(0.6, Math.min(2.2, v / 0.3));
-  }
-  return f;
+/** 有限样本向默认值收缩，不能把一两次动作当作稳定倾向。 */
+export function tendency(count: number, opportunities: number, prior = 0.4): number {
+  return (count + 10 * prior) / (opportunities + 10);
 }
 
-function widen(range: Range, factor: number): Range {
-  if (factor <= 1.02) return range;
-  const extra = Math.min(0.9, (factor - 1) * 0.55);
-  return mergeRanges(range, PREFLOP_RANGES.any, extra);
-}
-
-/** 依据本手已发生的动作推断对手当前可能的范围 */
-export function inferRange(input: InferInput): Range {
-  const pre = input.actions.filter((a) => a.street === 'preflop');
-  const raises = pre.filter(isAggressive);
-  const calls = pre.filter((a) => a.action === 'call' || (a.action === 'allin' && !isAggressive(a)));
-  const checks = pre.filter((a) => a.action === 'check');
-  const firstFacing = pre[0]?.facing ?? 0;
-
+function preflopRange(input: InferInput): Range {
+  const { bb, style, stats, position } = input;
+  const pre = input.actions.filter(a => a.street === 'preflop');
+  const last = pre.at(-1);
+  if (!last) return PREFLOP_RANGES.any;
+  const late = position === 'btn' || position === 'late' || position === 'sb';
+  const pressure = isAggressive(last);
+  const size = Math.min(input.effectiveStart ?? Infinity, pressure ? last.streetTotal : last.facing) / bb;
+  const loose = style === 'maniac' || style === 'lag';
   let base: Range;
-  if (input.style) {
-    base = STYLE_OPEN_RANGE[input.style];
-  } else if (raises.length >= 2) base = PREFLOP_RANGES.threeBet;
-  else if (raises.length === 1) base = firstFacing > 0 ? (firstFacing > input.bb * 3 ? PREFLOP_RANGES.threeBet : PREFLOP_RANGES.callOpen) : PREFLOP_RANGES.openLate;
-  else if (calls.length > 0) base = firstFacing > input.bb ? PREFLOP_RANGES.callOpen : PREFLOP_RANGES.limp;
-  else if (checks.length > 0) base = input.bb > 0 ? PREFLOP_RANGES.bbDefend : PREFLOP_RANGES.any;
-  else base = PREFLOP_RANGES.openLate;
-
-  // 被加注后仍只是跟注 → 排除顶级强牌（对手会 3bet）
-  if (raises.length === 0 && calls.length > 0 && firstFacing > input.bb * 2) {
-    base = keepStrongestPreflop(base, 0.85);
+  if (last.action === 'check') {
+    // 大盲免费过牌可以持有几乎任意两张牌。
+    return PREFLOP_RANGES.any;
+  } else if (size >= 20 || (last.action === 'allin' && size >= 4)) {
+    base = size <= 12 ? PREFLOP_RANGES.shortShove : PREFLOP_RANGES.shove;
+    return loose ? mergeRanges(base, PREFLOP_RANGES.openEarly, 0.35) : base;
+  } else if (pressure && (last.facing > bb || size >= 7)) {
+    base = PREFLOP_RANGES.threeBet;
+    if (loose) base = mergeRanges(base, PREFLOP_RANGES.openEarly, 0.35);
+  } else if (pressure) {
+    base = late ? PREFLOP_RANGES.openLate : PREFLOP_RANGES.openEarly;
+    if (style) {
+      if (style === 'calling-station') base = PREFLOP_RANGES.openEarly;
+      else base = mergeRanges(STYLE_OPEN_RANGE[style], base, late ? 0.85 : 0.5);
+    }
+    if (size >= 4) base = mergeRanges(PREFLOP_RANGES.threeBet, base, 0.55);
+  } else {
+    const blind = position === 'bb' || position === 'sb';
+    const calls = size <= 1 ? PREFLOP_RANGES.limp
+      : size >= 6 ? PREFLOP_RANGES.callThreeBet
+      : blind ? (position === 'bb' ? PREFLOP_RANGES.bbDefend : PREFLOP_RANGES.sbDefend)
+      : PREFLOP_RANGES.callOpen;
+    base = mergeRanges(calls, PREFLOP_RANGES.premium, 0.12);
+    if (style === 'calling-station' || loose) base = mergeRanges(base, STYLE_OPEN_RANGE[style], size > 4 ? 0.24 : 0.65);
   }
+  if (!stats || stats.hands < 8) return base;
+  const prior = pressure ? 0.18 : 0.3;
+  const observed = tendency(pressure ? stats.pfr : stats.vpip, stats.hands, prior);
+  if (observed > prior) return mergeRanges(base, PREFLOP_RANGES.any, Math.min(0.35, (observed - prior) * 0.6));
+  const tightened = new Map(base);
+  for (const [cls, w] of base) {
+    if (!PREFLOP_RANGES.threeBet.has(cls)) tightened.set(cls, w * Math.max(0.25, observed / prior));
+  }
+  return tightened;
+}
 
-  let range = widen(base, widthFactor(input.style, input.stats));
+// 同一手各座位共享公共牌数组。分街缓存 169 类手牌评分，不缓存玩家行为或胜率。
+const boardScores = new WeakMap<readonly string[], Map<string, Map<HandClass, number>>>();
 
-  const post = input.actions.filter((a) => a.street === 'flop' || a.street === 'turn' || a.street === 'river');
-  if (post.length > 0 && input.board.length >= 3) {
-    const agg = post.some(isAggressive);
-    const folded = post.some((a) => a.action === 'fold');
-    if (folded) return new Map();
-    const aggressiveStyle = input.style === 'maniac' || input.style === 'lag';
-    const keep = agg ? (aggressiveStyle ? 0.7 : 0.5) : 0.85;
-    range = narrowPostflop(range, [...input.board], agg, keep);
+function scoresFor(board: readonly string[], visible: string[]) {
+  let streets = boardScores.get(board);
+  if (!streets) {
+    streets = new Map();
+    boardScores.set(board, streets);
+  }
+  const key = visible.join('');
+  let scores = streets.get(key);
+  if (!scores) {
+    scores = new Map();
+    streets.set(key, scores);
+  }
+  return scores;
+}
+
+/** 每街只使用当时已翻开的公共牌。大注、连续施压或再加注会进一步收紧范围。 */
+export function inferRange(input: InferInput): Range {
+  if (input.actions.some(a => a.action === 'fold')) return new Map();
+  let range = preflopRange(input);
+  const loose = input.style === 'maniac' || input.style === 'lag';
+  for (const [street, length] of [['flop', 3], ['turn', 4], ['river', 5]] as const) {
+    if (input.board.length < length) break;
+    const actions = input.actions.filter(a => a.street === street);
+    const aggressive = actions.findLast(isAggressive);
+    const call = actions.some(a => a.action === 'call' || a.action === 'allin');
+    if (!aggressive && !call) continue;
+    const big = aggressive && (aggressive.facing > 0 ||
+      (aggressive.potBefore && aggressive.streetTotal >= aggressive.potBefore * 0.8));
+    const keep = aggressive ? (loose ? 0.72 : 0.58) - (big ? 0.17 : 0) : 0.82;
+    const visible = input.board.slice(0, length);
+    range = narrowPostflop(range, visible, !!aggressive, keep, scoresFor(input.board, visible));
   }
   return range;
 }
 
 /** 给 LLM 用的范围宽度描述 */
 export function rangeWidthText(range: Range): string {
-  let combos = 0;
-  for (const [cls, w] of range) combos += classWeightCombos(cls) * w;
-  const pct = combos / 13.26;
+  const pct = rangeWidth(range) * 100;
   if (pct > 55) return `很宽（约 ${Math.round(pct)}% 手牌）`;
   if (pct > 30) return `偏宽（约 ${Math.round(pct)}% 手牌）`;
   if (pct > 15) return `中等（约 ${Math.round(pct)}% 手牌）`;
   if (pct > 6) return `偏紧（约 ${Math.round(pct)}% 手牌）`;
   return `很紧（约 ${Math.max(1, Math.round(pct))}% 手牌）`;
-}
-
-function classWeightCombos(cls: HandClass): number {
-  if (cls.length === 2) return 6;
-  return cls[2] === 's' ? 4 : 12;
 }
 
 /** 本手对手的动作描述（给 LLM） */
