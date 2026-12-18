@@ -2,6 +2,40 @@
 
 使用 Linux 服务器、Docker Engine 和 Docker Compose v2 或更高版本。应用用一个端口提供网页、HTTP API 和 WebSocket。只启动一个游戏实例，房间状态在进程内。
 
+## Ubuntu 已安装 Docker
+
+先运行 `docker compose version`。如果已有 Compose v2 或更新版本，可以跳过安装。需要安装时先检查 Docker 来自哪个软件包，再选对应的插件。无需卸载 Docker。
+
+```bash
+dpkg -l | grep -E '^ii[[:space:]]+(docker\.io|docker-ce-cli|docker-ce)[[:space:]]'
+```
+
+**Ubuntu 仓库的 docker.io** 使用 [Ubuntu 的 Compose v2 包](https://packages.ubuntu.com/jammy-updates/docker-compose-v2) 和 [Buildx 包](https://packages.ubuntu.com/noble/amd64/docker-buildx)。Ubuntu 22.04 和 24.04 请确保已启用 universe 和发行版更新源。
+
+```bash
+sudo apt update
+sudo apt install -y docker-compose-v2 docker-buildx
+```
+
+**Docker CE 的 docker-ce-cli** 使用 [Docker APT 仓库的插件](https://docs.docker.com/compose/install/linux/)。如果 Docker 官方仓库访问受限，可参考[清华镜像站的 Docker CE 配置](https://mirrors.tuna.tsinghua.edu.cn/help/docker-ce/)，将原有 Docker CE 软件源地址改为 `https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/ubuntu`，保留原有签名验证设置。
+
+```bash
+sudo apt update
+sudo apt install -y docker-compose-plugin docker-buildx-plugin
+```
+
+两组命令只选一组。若未查到上述软件包，先用 `command -v docker` 和 `snap list docker` 确认是否使用 Snap 等其他方式安装，避免混装。安装后用 `docker compose version` 和 `docker buildx version` 验证。
+
+## 国内镜像源
+
+源码构建默认从 [DaoCloud 镜像站](https://docs.daocloud.io/tf/community/mirror/) 拉取 Node 24，构建阶段和运行阶段锁定同一个官方多架构摘要。npm 与 pnpm 使用 `https://registry.npmmirror.com`，仍按锁文件安装。旧版 `.env` 也能直接使用这些默认值。无需修改 Docker 守护进程配置。
+
+可以在服务器的 `.env` 中单独覆盖构建源。`NODE_REGISTRY` 只填仓库域名或路径前缀，不带协议、末尾斜杠或 `/library/node`。镜像站需要支持按摘要拉取。以下示例临时使用上游源排查镜像站故障，不改动文件。
+
+```bash
+NODE_REGISTRY=docker.io NPM_REGISTRY=https://registry.npmjs.org docker compose up -d --build --wait
+```
+
 ## 从 Git 拉取并在服务器构建
 
 服务器需要 Git、Docker 和 Docker Compose，并且能访问代码仓库、Docker 镜像仓库和 npm。Node、pnpm 和编译工具都在构建容器里。下面以包含部署文件的 `codex/docker-qwen` 分支为例。若已合并到主分支，改用 `main`。

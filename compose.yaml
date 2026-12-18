@@ -1,7 +1,11 @@
 services:
   poker:
     image: poker-game:local
-    build: .
+    build:
+      context: .
+      args:
+        NODE_REGISTRY: ${NODE_REGISTRY:-docker.m.daocloud.io}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
     restart: unless-stopped
     env_file: .env
     environment:
