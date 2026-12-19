@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { AVATARS } from './net';
 import { AuthPanel, type AuthState } from './AuthPanel';
 import { Leaderboard } from './Leaderboard';
 import type { LeaderboardEntry } from '@poker/protocol';
+
+const DiceCup = lazy(() => import('./DiceCup'));
 
 interface Props {
   inviteCode: string;
@@ -44,6 +46,7 @@ export function Lobby({
   const invited = mode === 'join' && !!inviteCode && code === inviteCode;
   const [pickAvatar, setPickAvatar] = useState(false);
   const [showLb, setShowLb] = useState(false);
+  const [showDice, setShowDice] = useState(false);
   // 已登录时的昵称草稿：停止输入 800ms / Enter / 失焦才提交，避免每敲一个字就发一次 WS
   const [nickEdit, setNickEdit] = useState(auth?.nick ?? '');
   useEffect(() => setNickEdit(auth?.nick ?? ''), [auth?.nick]);
@@ -85,6 +88,14 @@ export function Lobby({
     onQuickStart(nick, avatarNow);
   };
 
+  if (showDice) {
+    return (
+      <Suspense fallback={<div className="center-msg">正在准备骰盅…</div>}>
+        <DiceCup onBack={() => setShowDice(false)} />
+      </Suspense>
+    );
+  }
+
   return (
     <div className="lobby">
       <header className="lobby-top">
@@ -100,6 +111,15 @@ export function Lobby({
             <i />
             {status === 'online' ? '已连接' : status === 'connecting' ? '连接中…' : '未连接'}
           </span>
+          <button className="dice-link" onClick={() => setShowDice(true)} type="button">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="currentColor">
+              <rect x="2" y="2" width="20" height="20" rx="5" fill="none" stroke="currentColor" strokeWidth="2" />
+              <circle cx="7.5" cy="7.5" r="1.6" /><circle cx="16.5" cy="7.5" r="1.6" />
+              <circle cx="12" cy="12" r="1.6" />
+              <circle cx="7.5" cy="16.5" r="1.6" /><circle cx="16.5" cy="16.5" r="1.6" />
+            </svg>
+            骰盅
+          </button>
           <button className="ghost small" onClick={() => setShowLb(true)} type="button">
             🏆 排行榜
           </button>

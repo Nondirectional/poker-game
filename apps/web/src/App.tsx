@@ -7,6 +7,8 @@ import { RoomPanel } from './RoomPanel';
 import { Table } from './Table';
 import { AuthPanel, type AuthState, loadAuth, saveAuth } from './AuthPanel';
 import type { LeaderboardEntry } from '@poker/protocol';
+import './styles.css';
+import './anim.css';
 
 type Screen = 'lobby' | 'room' | 'table';
 type ChatLine = { fromName: string; text: string; isSystem?: boolean };

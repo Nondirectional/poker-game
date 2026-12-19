@@ -1,11 +1,17 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import App from './App';
-import './styles.css';
-import './anim.css';
+import { Poem } from './Poem';
 
-createRoot(document.getElementById('root')!).render(
+const root = createRoot(document.getElementById('root')!);
+
+async function enter() {
+  const { default: App } = await import('./App');
+  document.title = '德州扑克 · 局域网对局';
+  root.render(<StrictMode><App /></StrictMode>);
+}
+
+root.render(
   <StrictMode>
-    <App />
+    <Poem onEnter={enter} />
   </StrictMode>,
 );

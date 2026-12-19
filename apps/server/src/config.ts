@@ -27,6 +27,8 @@ function int(name: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+const entryTimeout = int('EASTER_EGG_TIMEOUT_MS', 8000);
+
 /** LLM 是否可用：有 key，或显式声明服务不鉴权 */
 export function llmEnabled(): boolean {
   const k = config.llm.apiKey.trim();
@@ -35,6 +37,11 @@ export function llmEnabled(): boolean {
 
 export const config = {
   port: int('PORT', 8787),
+  entry: {
+    password: process.env.EASTER_EGG_PASSWORD || 'tingchao',
+    timeoutMs: Number.isSafeInteger(entryTimeout) && entryTimeout > 0 && entryTimeout <= 2_147_483_647
+      ? entryTimeout : 8000,
+  },
   llm: {
     baseUrl: process.env.LLM_BASE_URL ?? 'http://10.100.10.21:40002/v1',
     apiKey: process.env.LLM_API_KEY ?? '',

@@ -79,6 +79,11 @@ export class Net {
     });
     ws.addEventListener('close', (event) => {
       if (this.ws !== ws) return;
+      // 服务重启后入口凭据失效，回到诗句页，停止重试。
+      if (event.code === 4003) {
+        location.reload();
+        return;
+      }
       this.replaced = event.code === 4001;
       this.emitStatus();
       if (!this.closedByUser && !this.replaced) {

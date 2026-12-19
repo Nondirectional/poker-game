@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { config, lanAddresses, llmEnabled } from './config';
+import { createEntry } from './entry';
 import { leaderboard, leaderboardCount } from './auth';
 import { heartbeat, openSession, sessionStats } from './sessions';
 
@@ -26,9 +27,15 @@ const MIME: Record<string, string> = {
 };
 
 const WEB_DIST = resolve(import.meta.dirname, '../../web/dist');
+const entry = createEntry(config.entry);
 
-function serveStatic(req: IncomingMessage, res: ServerResponse): void {
+async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');
+  if (urlPath === '/api/entry') return entry.handle(req, res);
+  if ((urlPath === '/api/info' || urlPath === '/api/leaderboard') && !entry.allowed(req)) {
+    res.writeHead(403).end();
+    return;
+  }
   if (urlPath === '/api/leaderboard') {
     const rows = leaderboard(50, 1).map((r, i) => ({ rank: i + 1, username: r.username, nick: r.nick, avatar: r.avatar, hands: r.hands, wins: r.wins, net: r.net }));
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -73,10 +80,11 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
 // 启动
 // ---------------------------------------------------------------------------
 
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   try {
-    serveStatic(req, res);
+    await serveStatic(req, res);
   } catch (e) {
+    if (req.destroyed || res.writableEnded) return;
     console.error('[http]', e);
     res.writeHead(500);
     res.end();
@@ -86,7 +94,10 @@ const server = createServer((req, res) => {
 const wss = new WebSocketServer({ noServer: true });
 
 server.on('upgrade', (req, socket, head) => {
-  wss.handleUpgrade(req, socket, head, openSession);
+  wss.handleUpgrade(req, socket, head, ws => {
+    if (!entry.allowed(req)) return ws.close(4003, 'Entry required');
+    openSession(ws);
+  });
 });
 
 const heartbeatTimer = setInterval(heartbeat, 15_000);

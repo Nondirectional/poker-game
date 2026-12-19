@@ -151,6 +151,20 @@ input:focus {
   align-items: center;
   gap: 12px;
 }
+.dice-link { display: none; }
+@media (max-width: 760px), (pointer: coarse) {
+  .lobby-top-right { gap: 9px; flex-wrap: wrap; }
+  .dice-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 38px;
+    border: 1px solid #ba935d;
+    color: #ffe3a3;
+    background: #423829;
+  }
+  .dice-link svg { transform: rotate(-12deg); }
+}
 .conn {
   display: inline-flex;
   align-items: center;
